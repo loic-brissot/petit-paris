@@ -1,4 +1,4 @@
-// Metro / RER trains: positions interpolated from the GTFS timetable (docs/formats.md §4).
+// Metro / RER / tram trains: positions interpolated from the GTFS timetable (docs/formats.md §4).
 //
 // A trip is shown from its first arrival to its last arrival. At a stop it sits at the stop's
 // distance between arr and dep; between stops it moves along the shape with a smoothstep
@@ -98,6 +98,9 @@ export function shapePointAt(
   return out;
 }
 
+/** Metres a train on the surface (z ≥ 0) is raised; it eases to 0 by 2 m underground. */
+export const SURFACE_LIFT = 0.8;
+
 export const trainId = (serviceDay: string, tripKey: number): number =>
   hashSeed(`train:${serviceDay}:${tripKey}`);
 
@@ -175,21 +178,27 @@ export class TransitSource implements SimSource {
   write(req: FrameRequest, out: Record<Layer, LayerWriter>): void {
     const w = out.train;
     this.where.clear();
-    const seen = new Set<string>();
-    for (const f of this.filesAt(req.t)) {
+    const files = this.filesAt(req.t);
+    // A trip spanning several hours is in each of their files (formats.md §4.4). It's drawn from
+    // the earliest loaded one: in file h, skip it when it started before h and file h − 1 of the
+    // same day is loaded too (the contract guarantees it's there). No per-trip keys per frame.
+    const loaded = new Set(files.map((f) => `${f.day}/${f.hour}`));
+    for (const f of files) {
       const T = sds(req.t, f.day);
       const tr = f.trips;
+      const start = f.hour * 3600;
+      const prevLoaded = loaded.has(`${f.day}/${f.hour - 1}`);
       for (let k = 0; k < tr.count; k++) {
-        const dedupe = `${f.day}:${tr.tripKey[k]}`;
-        if (seen.has(dedupe)) continue;
+        if (prevLoaded && tr.dep[tr.stopOffset[k]!]! < start) continue;
         const st = tripStateAt(tr, k, T);
         if (!st) continue;
-        seen.add(dedupe);
         const p = shapePointAt(this.shapes, tr.shape[k]!, st.dist, this.pt);
         const id = trainId(f.day, tr.tripKey[k]!);
         this.where.set(id, { f, k });
-        // three.js space: (x, up, −y); trains ride 1.6 m above their track.
-        if (!w.push(p.x, p.z, -p.y, headingOf(p.dx, p.dy), id, tr.route[k]!))
+        // three.js space: (x, up, −y). Trains ride their track; on the surface they're lifted so
+        // the body sits on the street instead of half in it.
+        const y = p.z + SURFACE_LIFT * Math.min(1, Math.max(0, 1 + p.z / 2));
+        if (!w.push(p.x, y, -p.y, headingOf(p.dx, p.dy), id, tr.route[k]!))
           return;
       }
     }

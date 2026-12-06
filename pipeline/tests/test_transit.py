@@ -176,6 +176,16 @@ def _mini_work(work: Path) -> None:
     )  # fmt: skip
     tunnel.to_parquet(work / "osm_rail.parquet")
     _osm_tram(work / "osm.pbf")
+    # A lawn the tram crosses at x = 600…900 (the grass strips of Paris are mapped as areas).
+    ox, oy = CITY_ORIGIN
+    gpd.GeoDataFrame(
+        {"osm_id": [9], "from_way": [True], "name": [None]},
+        geometry=gpd.GeoSeries.from_wkt(
+            [f"POLYGON (({ox + 600} {oy + 280}, {ox + 900} {oy + 280}, {ox + 900} {oy + 320}, "
+             f"{ox + 600} {oy + 320}, {ox + 600} {oy + 280}))"]
+        ),
+        crs="EPSG:2154",
+    ).to_parquet(work / "osm_green.parquet")  # fmt: skip
 
 
 def _osm_tram(path: Path) -> None:
@@ -217,6 +227,17 @@ def test_bake_transit_end_to_end(tmp_path, monkeypatch):
     # The tram crosses the metro tunnel's extent yet stays on the surface.
     assert shapes.count == 2 and shapes.route[1] == 1
     assert (shapes.shape(1)[0][:, 2] == 0).all()
+    # Track bed: metro all paved; the tram is grass where OSM tags it (x ≤ −100) and on the lawn.
+    assert shapes.bed is not None
+    a, b = shapes.vertex_offset[1], shapes.vertex_offset[2]
+    assert (shapes.bed[:a] == fmt.BED_PAVED).all()
+    txyz, tbed = shapes.xyz[a:b], shapes.bed[a:b]
+
+    def bed_at(x: float) -> int:
+        k = int(np.searchsorted(txyz[:, 0], x)) - 1
+        return int(tbed[k])
+
+    assert [bed_at(x) for x in (-900, -300, 300, 750, 980)] == [1, 1, 0, 1, 0]
     # Every line passes the alignment check (T9 against its OSM tram track) and the timetable test.
     assert set(res.alignment) == {"1", "T9"}
     assert res.alignment["T9"] < tr.ALIGN_MAX_MEDIAN

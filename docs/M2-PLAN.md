@@ -98,7 +98,11 @@ Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
   memory eviction, zoom out to 12 km, pan clamped to Paris, and the URL keeping the view.
 - **C11 Tram and full network:** surface tracks (grass bed where OSM tags `embedded=grass`/
   `railway:track_ballast` or `surface=grass`), trams on shapes, station markers by mode, x-ray across
-  the whole metro.
+  the whole metro. No Paris tram way carries those tags (2026-12 extract), so the bake also marks a
+  segment grass when it lies inside an OSM green area: T3a/T3b/T9 come out about 60 % grass, T2
+  15 %. Beds travel in the optional `bed` section of `shapes.bin` (formats.md §4.3). Tunnels and
+  beds keep a minimum on-screen width so the network reads at 12 km. Cost: +2 draw calls (+3 with
+  x-ray); 733 trains at the weekday peak take 0.3 ms per sim frame (desktop).
 - **C12 Search / fly-to:** a search box with keyboard and touch support. Local results come
   instantly, address results after 250 ms debounce. Fly-to, then inspect the result if it is a
   station.

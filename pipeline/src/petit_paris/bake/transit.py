@@ -219,6 +219,37 @@ def read_tram_ways(pbf: Path) -> gpd.GeoDataFrame:
     return df.to_crs("EPSG:2154")
 
 
+def _grass_tagged(ways: gpd.GeoDataFrame) -> np.ndarray:
+    return np.asarray(
+        (ways["embedded"] == "grass")
+        | (ways["surface"] == "grass")
+        | (ways["railway_track_ballast"] == "grass"),
+        bool,
+    )
+
+
+def track_bed(
+    xy_l93: np.ndarray, grass_ways: shapely.STRtree | None, green: shapely.STRtree | None
+) -> np.ndarray:
+    """Bed of each segment from a vertex (u8 per vertex, `BED_GRASS` or `BED_PAVED`, the last
+    repeats the previous): grass when the segment's midpoint is within `TUNNEL_SNAP` of an OSM tram
+    way tagged as grass (`grass_ways`), or inside an OSM green area (formats.md §4.3)."""
+    bed = np.zeros(len(xy_l93), np.uint8)
+    if len(xy_l93) < 2:
+        return bed
+    mid = shapely.points((xy_l93[:-1] + xy_l93[1:]) / 2)
+    grass = np.zeros(len(mid), bool)
+    if grass_ways is not None:
+        hit, _ = grass_ways.query(mid, predicate="dwithin", distance=TUNNEL_SNAP)
+        grass[hit] = True
+    if green is not None:
+        hit, _ = green.query(mid, predicate="within")
+        grass[hit] = True
+    bed[:-1] = np.where(grass, fmt.BED_GRASS, fmt.BED_PAVED)
+    bed[-1] = bed[-2]
+    return bed
+
+
 def in_tiles(xy: np.ndarray, tiles: set[tuple[int, int]]) -> np.ndarray:
     """Points (Lambert-93) inside one of the tiles (i, j)."""
     ij = np.floor(np.asarray(xy, float) / TILE_SIZE).astype(np.int64)
@@ -289,6 +320,11 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
     tunnels = rail[rail["tunnel"].isin(["yes", "building_passage"])].geometry
     tram_ways = read_tram_ways(w / "osm.pbf")
     track = {"metro": rail.geometry, "rer": rail.geometry, "tram": tram_ways.geometry}
+    tagged = tram_ways[_grass_tagged(tram_ways)].geometry
+    grass_ways = shapely.STRtree(tagged.values) if len(tagged) else None
+    green_path = w / "osm_green.parquet"
+    green_df = gpd.read_parquet(green_path) if green_path.exists() else None
+    green = shapely.STRtree(green_df.geometry.values) if green_df is not None else None
 
     x0, y0, x1, y1 = ctx.area.bake_bbox_l93
     stop_xy = {r["stop_id"]: (r["x"], r["y"]) for r in stops.iter_rows(named=True)}
@@ -389,6 +425,8 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
     shape_offset: dict[str, float] = {}
     shape_3d: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # (d2 along cut shape, d3)
     xyz_list, routes_of_shape, align_by_route = [], [], defaultdict(list)
+    beds: list[np.ndarray] = []
+    grass_len: dict[str, list[float]] = defaultdict(list)  # tram short → grass share per shape
     for s in shape_ids:
         xy = shape_pts[s]
         d = cumlen(xy)
@@ -405,7 +443,16 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
         d2 = cumlen(cut)
         z = depth_profile(d2, tun, DEPTH[mode])
         keep = sparsify(z, orig, DEPTH[mode])
-        cut, z, covered, d2 = cut[keep], z[keep], covered[keep], d2[keep]
+        bed = track_bed(cut, grass_ways, green) if mode == "tram" else np.zeros(len(cut), np.uint8)
+        change = np.flatnonzero(np.diff(bed) != 0) + 1
+        keep[change] = keep[change - 1] = True  # every bed change starts at a kept vertex
+        cut, z, covered, d2, bed = cut[keep], z[keep], covered[keep], d2[keep], bed[keep]
+        bed[-1] = bed[-2]
+        beds.append(bed)
+        if mode == "tram":
+            grass_len[routes[route_index[r]]["short"]].append(
+                (np.diff(d2) * (bed[:-1] == fmt.BED_GRASS)).sum() / max(d2[-1], 1)
+            )
         local = np.column_stack([cut[:, 0] - CITY_ORIGIN[0], cut[:, 1] - CITY_ORIGIN[1], z])
         xyz_list.append(local)
         routes_of_shape.append(route_index[r])
@@ -415,7 +462,9 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
             align_by_route[routes[route_index[r]]["short"]].extend(
                 alignment(cut[covered], track[mode])
             )
-    shapes = fmt.Shapes.from_lists(shape_ids, routes_of_shape, xyz_list)
+    shapes = fmt.Shapes.from_lists(shape_ids, routes_of_shape, xyz_list, bed=beds)
+    for r, v in sorted(grass_len.items(), key=lambda kv: _natural(kv[0])):
+        log.info("tram %s: %.0f %% on grass", r, 100 * float(np.mean(v)))
 
     # Stations: parent stations of clipped stops inside the bake bbox.
     parent_routes: dict[str, set[int]] = defaultdict(set)
