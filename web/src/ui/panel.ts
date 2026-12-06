@@ -128,7 +128,7 @@ export class InfoPanel {
         ),
       );
     }
-    keys.append(h("li", {}, t(L, "kbZoom")));
+    keys.append(h("li", {}, t(L, "kbZoom")), h("li", {}, t(L, "kbSearch")));
     const layouts = this.sysLabel
       ? null
       : h("div", {

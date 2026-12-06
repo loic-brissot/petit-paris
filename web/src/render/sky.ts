@@ -27,6 +27,9 @@ const smooth = (a: number, b: number, x: number): number => {
 };
 
 /** What the scene shows of the weather (from Open-Meteo `current`, or the `?weather=` override). */
+/** Visibility (m) under which the weather fogs the view. */
+const MIST_M = 5000;
+
 export interface WeatherLook {
   cloud: number; // 0..1
   rain: number; // mm/h
@@ -239,10 +242,13 @@ export class Sky {
     const fog = world.scene.fog as Fog;
     fog.color.copy(sky);
     // Visibility fog: pull the far plane in (world.ts sets it from the camera distance first).
+    // Ground visibility says little about an aerial view, so only mist and fog (< 5 km) count, and
+    // never closer than twice the camera distance: zoomed out, the city stays readable.
     const vis = Math.max(150, w.visibility);
-    if (vis < fog.far) {
-      fog.far = vis * 1.2;
-      fog.near = Math.min(fog.near, vis * 0.15);
+    const far = Math.max(vis * 1.2, world.rig.distance() * 2);
+    if (vis < MIST_M && far < fog.far) {
+      fog.far = far;
+      fog.near = Math.min(fog.near, far * 0.12);
     }
     // Night: 0 by day, 1 when the sun is 8° below the horizon.
     this.night = 1 - smooth(-8, 2, altitude);

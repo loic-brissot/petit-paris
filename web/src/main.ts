@@ -1,6 +1,6 @@
 // Petit Paris client entry point: wires the clock, data, renderer and UI together.
 
-import type { MeshLambertMaterial } from "three";
+import type { Fog, MeshLambertMaterial } from "three";
 import { config } from "./config";
 import { SimClock } from "./core/clock";
 import {
@@ -10,7 +10,7 @@ import {
   readMoverRoutes,
 } from "./data/formats";
 import { type Build, fetchBin, fetchJson, loadBuild } from "./data/source";
-import { TileStreamer } from "./data/tiles";
+import { tileBox, TileStreamer } from "./data/tiles";
 import { t } from "./i18n";
 import {
   FrameProbe,
@@ -22,7 +22,9 @@ import {
   type Tier,
 } from "./render/quality";
 import { BUDGETS, BudgetGovernor, mark } from "./render/budget";
-import { setXray, tileMaterial } from "./render/materials";
+import { WIDTH_MAX } from "./render/camera";
+import { LandmarkLayer } from "./render/landmarks";
+import { setXray } from "./render/materials";
 import { TransitLayer } from "./render/transit";
 import { OVERRIDES, Sky, weatherLook } from "./render/sky";
 import { VelibLayer } from "./render/velib";
@@ -31,6 +33,7 @@ import { World } from "./render/world";
 import { SimHost } from "./sim/host";
 import { PerfOverlay, transferredBytes } from "./ui/perf";
 import { initialLang, UI } from "./ui/ui";
+import { ViewHash } from "./ui/viewhash";
 
 const lang = initialLang();
 document.documentElement.lang = lang;
@@ -50,24 +53,47 @@ world.setTier(auto ? guessTier(gpu) : (choice as Tier));
 async function boot(): Promise<void> {
   const build = await loadBuild(config.data);
   world.setWaterZ(build.manifest.waterZ ?? DEFAULT_WATER_Z);
-  const tiles = new TileStreamer(build, tileMaterial);
+  const tiles = new TileStreamer(build);
   tiles.lodNear = world.settings.lodNear;
+  // GPU memory for meshes: about 150 MB on phones (M2-PLAN §3), more on desktops.
+  tiles.memoryCap = gpu.mobile ? 150e6 : 400e6;
   world.scene.add(tiles.group);
+  // Panning: the area (Paris without the bake margin) + 1 km.
   const area = tiles.areaBox();
-  const margin = 300;
-  world.rig.bounds = {
-    minX: area.min.x - margin,
-    maxX: area.max.x + margin,
-    minZ: area.min.z - margin,
-    maxZ: area.max.z + margin,
-  };
+  const b = build.manifest.area.bounds;
+  const margin = 1000;
+  world.rig.bounds = b
+    ? {
+        minX: b[0] - margin,
+        maxX: b[2] + margin,
+        minZ: -b[3] - margin,
+        maxZ: -b[1] + margin,
+      }
+    : {
+        minX: area.min.x - margin,
+        maxX: area.max.x + margin,
+        minZ: area.min.z - margin,
+        maxZ: area.max.z + margin,
+      };
+  // Start on the shared view in the URL, else on the whole area.
   const c = area.getCenter(area.min.clone());
   const size = area.getSize(area.max.clone());
-  world.rig.set({
-    x: c.x,
-    z: c.z,
-    width: Math.min(3000, Math.max(size.x, size.z) * 0.9),
-  });
+  world.rig.set(
+    ViewHash.initial() ?? {
+      x: c.x,
+      z: c.z,
+      width: Math.min(WIDTH_MAX, Math.max(size.x, size.z) * 0.9),
+    },
+  );
+  const hash = new ViewHash(
+    () => world.rig.state(),
+    (s) => world.rig.flyTo(s),
+  );
+  world.onFrame.add((_, now) => hash.tick(now));
+  const landmarks = new LandmarkLayer();
+  world.scene.add(landmarks.group);
+  landmarks.load(build).catch((e) => console.error("[landmarks]", e));
+  world.onFrame.add((dt) => landmarks.update(dt));
   // Start fetching tiles now, not at the first animation frame (which a background tab delays).
   world.rig.update(0);
   world.rig.camera.updateMatrixWorld();
@@ -78,6 +104,7 @@ async function boot(): Promise<void> {
   world.onFrame.add((dt) => {
     const info = world.renderer.info.render; // last frame's stats
     tiles.lodNear = governor.sample(info.triangles, info.calls, dt);
+    tiles.viewFar = (world.scene.fog as Fog).far;
     tiles.update(world.rig.camera);
     movers.setFocus(world.rig.target, governor.lodNear, world.settings.lodNear);
   });
@@ -153,15 +180,17 @@ async function boot(): Promise<void> {
     void poll();
     setInterval(poll, 5 * 60_000);
   }
-  streetLights(build)
-    .then((p) => sky.setLamps(p))
-    .catch((e) => console.warn("[lights]", e));
+  const lights = new StreetLights(build, (p) => sky.setLamps(p));
+  world.onFrame.add(() =>
+    lights.follow(world.rig.target.x, -world.rig.target.z),
+  );
 
   Object.assign(window, {
     petitParis: {
       world,
       clock,
       tiles,
+      landmarks,
       sim,
       movers,
       transit,
@@ -178,6 +207,7 @@ async function boot(): Promise<void> {
     governor.setTier(world.settings.lodNear);
   };
   const ui = new UI(lang, {
+    build,
     world,
     clock,
     sim,
@@ -215,8 +245,11 @@ async function boot(): Promise<void> {
               ? "…"
               : `${(firstFrame / 1000).toFixed(2)} s (tiles ${((tilesReady ?? 0) / 1000).toFixed(2)} s)`,
           "lod near": `${Math.round(governor.lodNear)} m`,
-          tiles: `${s.loaded} files, ${s.pending} pending`,
-          "tile MB": (s.bytes / 1e6).toFixed(2),
+          tiles: `${s.loaded} files, ${s.pending} pending, ${s.evicted} evicted`,
+          levels: (({ lod2, tiles: t }) => `lod2 ${lod2} / tiles ${t}`)(
+            tiles.levels(),
+          ),
+          "tile MB": `${(s.bytes / 1e6).toFixed(2)} in, ${(s.gpuBytes / 1e6).toFixed(0)} held`,
           instances: Object.entries(movers.counts())
             .map(([k, n]) => `${k} ${n}`)
             .join(" "),
@@ -263,17 +296,67 @@ async function liveJson(build: Build, path: string): Promise<unknown> {
   }
 }
 
-/** Street-light points: car-route vertices resampled every ~32 m, one per 24 m cell. */
-async function streetLights(build: Build): Promise<Float32Array> {
-  const m = build.manifest;
-  if (!m.movers.modes.includes("car")) return new Float32Array(0);
-  const files = await Promise.all(
-    m.area.tiles.map((tile) =>
-      fetchBin(build.root + moverRoutesPath(m, "car", tile))
-        .then(readMoverRoutes)
-        .catch(() => null),
-    ),
-  );
+/** Street lights within this radius (m) of the view target, refreshed after moving `LIGHTS_STEP`. */
+const LIGHTS_RADIUS = 3000;
+const LIGHTS_STEP = 1000;
+
+/**
+ * Street lights around the view target (city-wide would mean fetching every car-route file): car-route
+ * vertices resampled every ~32 m, one per 24 m cell, per tile, cached.
+ */
+class StreetLights {
+  private byTile = new Map<string, Promise<Float32Array>>();
+  private at: [number, number] | null = null;
+  private gen = 0;
+
+  constructor(
+    private readonly build: Build,
+    private readonly set: (points: Float32Array) => void,
+  ) {}
+
+  /** World x / y of the view target; cheap unless the target moved far. */
+  follow(x: number, y: number): void {
+    const m = this.build.manifest;
+    if (!m.movers.modes.includes("car")) return;
+    if (this.at && Math.hypot(x - this.at[0], y - this.at[1]) < LIGHTS_STEP)
+      return;
+    this.at = [x, y];
+    const near = m.area.tiles.filter((id) => {
+      const b = tileBox(id);
+      const cx = (b.min.x + b.max.x) / 2;
+      const cy = -(b.min.z + b.max.z) / 2;
+      return Math.hypot(cx - x, cy - y) < LIGHTS_RADIUS;
+    });
+    const gen = ++this.gen;
+    void Promise.all(near.map((t) => this.tile(t))).then((parts) => {
+      if (gen !== this.gen) return;
+      const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) {
+        out.set(p, o);
+        o += p.length;
+      }
+      this.set(out);
+    });
+  }
+
+  private tile(tile: string): Promise<Float32Array> {
+    let p = this.byTile.get(tile);
+    if (!p) {
+      const m = this.build.manifest;
+      p = fetchBin(this.build.root + moverRoutesPath(m, "car", tile))
+        .then((buf) => lampPoints(readMoverRoutes(buf)))
+        .catch((e) => {
+          console.warn("[lights]", tile, e);
+          return new Float32Array(0);
+        });
+      this.byTile.set(tile, p);
+    }
+    return p;
+  }
+}
+
+function lampPoints(r: ReturnType<typeof readMoverRoutes>): Float32Array {
   const seen = new Set<string>();
   const out: number[] = [];
   const add = (x: number, y: number) => {
@@ -282,17 +365,14 @@ async function streetLights(build: Build): Promise<Float32Array> {
     seen.add(key);
     out.push(x, y);
   };
-  for (const r of files) {
-    if (!r) continue;
-    for (let k = 0; k < r.count; k++) {
-      for (let v = r.vertexOffset[k]!; v + 1 < r.vertexOffset[k + 1]!; v++) {
-        const x0 = r.xy[2 * v]!;
-        const y0 = r.xy[2 * v + 1]!;
-        const dx = r.xy[2 * v + 2]! - x0;
-        const dy = r.xy[2 * v + 3]! - y0;
-        const n = Math.max(1, Math.round(Math.hypot(dx, dy) / 32));
-        for (let s = 0; s < n; s++) add(x0 + (dx * s) / n, y0 + (dy * s) / n);
-      }
+  for (let k = 0; k < r.count; k++) {
+    for (let v = r.vertexOffset[k]!; v + 1 < r.vertexOffset[k + 1]!; v++) {
+      const x0 = r.xy[2 * v]!;
+      const y0 = r.xy[2 * v + 1]!;
+      const dx = r.xy[2 * v + 2]! - x0;
+      const dy = r.xy[2 * v + 3]! - y0;
+      const n = Math.max(1, Math.round(Math.hypot(dx, dy) / 32));
+      for (let s = 0; s < n; s++) add(x0 + (dx * s) / n, y0 + (dy * s) / n);
     }
   }
   return new Float32Array(out);

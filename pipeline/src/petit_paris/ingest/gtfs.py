@@ -1,8 +1,9 @@
-"""IDFM GTFS → metro / RER subset touching the bake bbox, as Parquet tables (polars, lazy).
+"""IDFM GTFS → metro / RER / tram subset touching the bake bbox, as Parquet tables (polars, lazy).
 
-Kept: `route_type` 1 (metro) and `route_type` 2 with `route_short_name` A–E (RER; Transilien and TER
-are dropped, the client only knows metro|rer). A trip is kept if one of its stops lies in the bake
-bbox; its full stop list is kept (P4 clips to the shapes)."""
+Kept: `route_type` 1 (metro), `route_type` 2 with `route_short_name` A–E (RER; Transilien and TER
+are dropped) and `route_type` 0 (tram; the bake keeps the lines with a stop inside the area). A
+trip is kept if one of its stops lies in the bake bbox; its full stop list is kept (the bake clips
+it)."""
 
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ def normalize_gtfs(
         _scan(src, "routes")
         .with_columns(pl.col("route_type").cast(pl.Int32))
         .filter(
-            (pl.col("route_type") == 1)
+            pl.col("route_type").is_in([0, 1])
             | ((pl.col("route_type") == 2) & pl.col("route_short_name").is_in(RER_LINES))
         )
         .collect()

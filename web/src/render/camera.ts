@@ -1,5 +1,5 @@
-// Constrained orbit camera (docs/M1-PLAN.md §2): free yaw, pitch 25–60°, view width ≈ 150 m – 3 km,
-// pan clamped to the slice + margin, inertia on mouse and touch.
+// Constrained orbit camera (docs/M1-PLAN.md §2, M2-PLAN.md §2): free yaw, pitch 25–60°, view width
+// 150 m – 12 km (all of Paris on a phone), pan clamped to the area + 1 km, inertia on mouse and touch.
 //
 // Mouse: left-drag pans (grab the ground), right/middle-drag or shift/ctrl+left rotates, wheel zooms
 // towards the cursor. Touch: one finger pans, two fingers pinch-zoom, twist rotates, and move
@@ -17,7 +17,7 @@ import {
 export const PITCH_MIN = 25;
 export const PITCH_MAX = 60;
 export const WIDTH_MIN = 150;
-export const WIDTH_MAX = 3000;
+export const WIDTH_MAX = 12000;
 const FRICTION = 4.5; // 1/s, inertia decay
 const GROUND = new Plane(new Vector3(0, 1, 0), 0);
 
@@ -64,6 +64,23 @@ export function readKeys(k: ReadonlySet<string>): {
   };
 }
 
+/**
+ * Duration and mid-flight zoom-out of a fly-to arc: at the top the view is wide enough to hold both
+ * ends (1.3 × the distance), never narrower than either end, never past WIDTH_MAX.
+ */
+export function arcPlan(
+  from: RigState,
+  to: RigState,
+): { dur: number; lift: number } {
+  const dist = Math.hypot(to.x - from.x, to.z - from.z);
+  const top = Math.min(WIDTH_MAX, Math.max(from.width, to.width, dist * 1.3));
+  const mid = (Math.log(from.width) + Math.log(to.width)) / 2;
+  return {
+    dur: MathUtils.clamp(1 + dist / 6000, 1, 2),
+    lift: Math.max(0, Math.log(top) - mid),
+  };
+}
+
 export class CameraRig {
   readonly camera: PerspectiveCamera;
   /** Target on the ground (three.js x, z). */
@@ -88,8 +105,16 @@ export class CameraRig {
   private lastMove = 0;
   private gesture: { dist: number; angle: number; midY: number } | null = null;
   private keys = new Set<string>();
-  private fly: { from: RigState; to: RigState; t: number; dur: number } | null =
-    null;
+  private fly: {
+    from: RigState;
+    to: RigState;
+    t: number;
+    dur: number;
+    /** Extra zoom-out at mid-flight, in ln(width). */
+    lift: number;
+    /** Called on arrival (not when the user interrupts). */
+    done?: () => void;
+  } | null = null;
   private ray = new Raycaster();
   private ndc = new Vector2();
   private changed = true;
@@ -141,10 +166,21 @@ export class CameraRig {
     this.changed = true;
   }
 
-  /** Animate to a state over `dur` seconds. */
+  /** Animate to a state over `dur` seconds, zooming straight. */
   flyTo(to: Partial<RigState>, dur = 1.2): void {
     const from = this.state();
-    this.fly = { from, to: { ...from, ...to }, t: 0, dur };
+    this.fly = { from, to: { ...from, ...to }, t: 0, dur, lift: 0 };
+  }
+
+  /**
+   * Fly to a far point in an arc: zoom out so both ends are in view at mid-flight, then in.
+   * 1 s for a short hop, up to 2 s across the city.
+   */
+  flyArc(to: Partial<RigState>, done?: () => void): void {
+    const from = this.state();
+    const end = { ...from, ...to };
+    const p = arcPlan(from, end);
+    this.fly = { from, to: end, t: 0, dur: p.dur, lift: p.lift, done };
   }
 
   /** Horizontal field of view in radians. */
@@ -180,10 +216,14 @@ export class CameraRig {
         yaw: f.from.yaw + dy * e,
         pitch: MathUtils.lerp(f.from.pitch, f.to.pitch, e),
         width: Math.exp(
-          MathUtils.lerp(Math.log(f.from.width), Math.log(f.to.width), e),
+          MathUtils.lerp(Math.log(f.from.width), Math.log(f.to.width), e) +
+            f.lift * 4 * u * (1 - u),
         ),
       });
-      if (u >= 1) this.fly = null;
+      if (u >= 1) {
+        this.fly = null;
+        f.done?.();
+      }
     }
     if (this.follow) {
       const p = this.follow();

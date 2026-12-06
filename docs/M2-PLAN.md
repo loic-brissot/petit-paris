@@ -20,7 +20,7 @@ without breaking the €10/month budget.
 | Ambient | City-wide route libraries and calibration on every Paris road and bike counter. The 1 : 2 : 10 rule from M1.1 holds everywhere. Simulation stays near the camera: the worker runs only the tiles in the active ring |
 | Landmarks | M1.1's method applied to Paris. Hero list (confirmed): Eiffel Tower, Arc de Triomphe, Sacré-Cœur, Invalides dome, Panthéon, Tour Montparnasse, Opéra Garnier, Grand Palais (glass roof), Centre Pompidou, Bibliothèque François-Mitterrand towers, Philharmonie, Tours Duo, plus the six from M1.1. Every `Édifice remarquable` gets OSM parts or `h_max` |
 | Search | Local index (metro/RER/tram stations, Vélib' stations, landmarks, street names) baked by the pipeline. **Addresses through the Géoplateforme geocoder** (`data.geopf.fr/geocodage`, no key, called from the browser) (confirmed for M2) |
-| Fly-to | Camera eases to the result: a 1–2 s arc that zooms out, then in. The URL keeps the view (`#x,y,width,yaw,pitch`) so a view can be shared |
+| Fly-to | Camera eases to the result: a 1–2 s arc that zooms out, then in. The URL keeps the view (`#x,y,width,yaw,pitch`: world metres east/north, view width in metres, compass heading and pitch in degrees, integers) so a view can be shared |
 | Eiffel sparkle | The Eiffel Tower sparkles for 5 minutes on the hour from nightfall. Point sprites, deterministic from the clock. The current schedule is checked before C13 |
 | Camera | View width 150 m – **12 km**, so all of Paris fits on a phone. Panning is clamped to Paris + 1 km |
 | Builds | **Split into two layers**. The *world* build (buildings, ground, graphs, route libraries, Vélib' placement, landmarks, search) is baked weekly or when a source changes. The *transit* build is baked daily. Browsers keep the world tiles across days, so a repeat visit downloads only transit |
@@ -76,8 +76,14 @@ Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
   - `transit.yml`: daily at 05:00.
   - The publish step prunes each layer on its own, never the live one.
 - **P8 Supertiles:** the LOD2 bake (§3), with a per-supertile budget test (≤ 400 kB, ≤ 60 k triangles).
-- **P9 Transit city-wide + tram:** `route_type 0` with a stop in Paris. The tunnel/portal detection
-  and the shape/OSM alignment check run on every line. Line colours come from GTFS `route_color`.
+- **P9 Transit city-wide + tram:** `route_type 0` with a stop in Paris (a stop inside one of the
+  area's tiles). The tunnel/portal detection and the shape/OSM alignment check run on every line
+  (trams against OSM `railway=tram` ways, read from the area's OSM clip). Line colours come from
+  GTFS `route_color`. The bake logs the M1 timetable test per line (worst error, seconds).
+  Measured on the 2026-12-06 feed over the Paris bbox (777 tiles, which also pull in T1 at Noisy;
+  the commune tile set should drop it): 26 routes, 131 k trips over 9 days, 69 MB
+  decoded (14 MB brotli as published), 19 s bake; every line within 0.1 m alignment median and 0 s
+  timetable error.
 - **P10 Movers city-wide:** the city graph, every counter, IPF calibration at scale, ZTL and access
   rules (M1.1 F4), the 1 : 2 : 10 rule, and Vélib' placement for all 1 525 stations. Check that
   calibration error stays as good as the slice's.
