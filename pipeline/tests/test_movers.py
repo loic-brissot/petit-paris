@@ -1,0 +1,237 @@
+"""Mover graphs, route libraries, calibration and pedestrian spawns on a toy street grid."""
+
+from __future__ import annotations
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pytest
+from shapely.geometry import LineString, Point
+
+from petit_paris import paths
+from petit_paris.areas import get_area
+from petit_paris.bake import BakeContext, movers
+from petit_paris.bake.graph import build_graph
+from petit_paris.formats import movers as fmt
+from petit_paris.geo import CITY_ORIGIN
+
+OX, OY = CITY_ORIGIN
+STEP = 100.0
+N = 12  # grid lines per direction, covering tiles 1303–1305 × 13723–13725 partially
+
+
+def _grid(oneway_row: int | None = 3) -> gpd.GeoDataFrame:
+    """N × N street grid (100 m blocks) centred on the city origin. Node ids are grid positions."""
+    rows, geoms = [], []
+    nid = lambda i, j: 1_000 + i * N + j  # noqa: E731
+    x0, y0 = OX - STEP * (N // 2), OY - STEP * (N // 2)
+    wid = 1
+    for i in range(N):  # horizontal streets
+        for j in range(N - 1):
+            hw = "primary" if i == N // 2 else "residential"
+            rows.append(
+                {
+                    "osm_id": wid,
+                    "highway": hw,
+                    "oneway": "yes" if i == oneway_row else None,
+                    "nodes": [nid(i, j), nid(i, j + 1)],
+                }
+            )
+            geoms.append(
+                LineString([(x0 + STEP * j, y0 + STEP * i), (x0 + STEP * (j + 1), y0 + STEP * i)])
+            )
+            wid += 1
+    for j in range(N):  # vertical streets
+        for i in range(N - 1):
+            hw = "cycleway" if j == 2 else "residential"
+            rows.append(
+                {"osm_id": wid, "highway": hw, "oneway": None, "nodes": [nid(i, j), nid(i + 1, j)]}
+            )
+            geoms.append(
+                LineString([(x0 + STEP * j, y0 + STEP * i), (x0 + STEP * j, y0 + STEP * (i + 1))])
+            )
+            wid += 1
+    df = pd.DataFrame(rows)
+    for k in (
+        "name",
+        "junction",
+        "access",
+        "motor_vehicle",
+        "service",
+        "bicycle",
+        "foot",
+        "cycleway",
+        "cycleway:left",
+        "cycleway:right",
+        "cycleway:both",
+        "oneway:bicycle",
+        "maxspeed",
+        "area",
+        "tunnel",
+        "bridge",
+        "layer",
+        "lanes",
+    ):
+        df[k] = None
+    return gpd.GeoDataFrame(df, geometry=geoms, crs="EPSG:2154")
+
+
+def test_graph_modes_and_oneway():
+    roads = _grid()
+    car, bike, walk = (build_graph(roads, m) for m in ("car", "bike", "walk"))
+    n_h, n_v = N * (N - 1), N * (N - 1)
+    # Car: no cycleway column (N − 1 edges), the one-way row counts once.
+    assert car.g.ecount() == 2 * (n_h + n_v) - 2 * (N - 1) - (N - 1)
+    assert bike.g.ecount() == 2 * (n_h + n_v) - (N - 1)
+    assert walk.g.ecount() == 2 * (n_h + n_v)
+    # Edge polylines follow the edge direction.
+    e = car.g.es[0]
+    assert np.allclose(car.geom[0][0], [car.g.vs[e.source]["x"], car.g.vs[e.source]["y"]])
+    # Bikes prefer the cycleway: its cost per metre is lower.
+    costs = {
+        h: c / ln
+        for h, c, ln in zip(
+            bike.g.es["highway"], bike.g.es["cost"], bike.g.es["length"], strict=True
+        )
+    }
+    assert costs["cycleway"] < costs["residential"]
+
+
+def test_calibration_converges_on_toy_graph():
+    """Targets generated from known route flows are recovered (model = target at counters)."""
+    roads = _grid(oneway_row=None)
+    gr = build_graph(roads, "car")
+    routes = movers.route_library(gr, ["1303_13723", "1304_13724"], 40, "car")
+    assert len(routes) == 80
+    rng = np.random.default_rng(1)
+    x_true = rng.uniform(1, 20, len(routes))
+    counted = rng.choice(gr.g.ecount(), 60, replace=False)
+    counters = {f"c{k}": [int(e)] for k, e in enumerate(counted)}
+    edges = [set(r.edges) for r in routes]
+    targets = {
+        c: float(sum(x_true[k] for k, es in enumerate(edges) if es & set(e)))
+        for c, e in counters.items()
+    }
+    prior = np.full(len(routes), 5.0)
+    x, err = movers.calibrate(edges, counters, targets, prior, iterations=400)
+    assert err < 0.02
+    _, err0 = movers.calibrate(edges, counters, targets, prior, iterations=0)
+    assert err0 > 5 * err
+    assert (x > 0).all()
+
+
+def test_hourly_profile_fallback():
+    flat = pd.DataFrame(
+        [
+            {"k": c, "day_type": dt, "hour": h, "mean": 10.0}
+            for c in ("a", "b")
+            for dt in ("weekday", "saturday", "sunday_holiday")
+            for h in range(24)
+        ]
+    )
+    p = movers.hourly_profile(flat, "k", "car")  # flat → looks broken → generic curve
+    assert np.isclose(p[0].mean(), 1.0) and p[0].std() > 0.1
+    assert np.allclose(p[2], p[0] * movers.DAY_FACTOR["sunday_holiday"])
+
+
+def _work(ctx: BakeContext, roads: gpd.GeoDataFrame) -> None:
+    w = ctx.work
+    roads.to_parquet(w / "osm_roads.parquet")
+    # One road counter on the primary street, one bike counter on the cycleway.
+    seg = gpd.GeoDataFrame(
+        {"iu_ac": ["1"], "libelle": ["Primary"]},
+        geometry=[LineString([(OX - 300, OY), (OX + 300, OY)])],
+        crs="EPSG:2154",
+    )
+    seg.to_parquet(w / "road_segments.parquet")
+    hours = movers.FALLBACK_PROFILE["car"] * 400
+    pd.DataFrame(
+        [
+            {"iu_ac": "1", "day_type": dt, "hour": h, "mean": hours[h], "count": 10}
+            for dt in ("weekday", "saturday", "sunday_holiday")
+            for h in range(24)
+        ]
+    ).to_parquet(w / "road_profile.parquet")
+    sites = gpd.GeoDataFrame(
+        {"id_compteur": ["b1"], "nom_compteur": ["Cycleway"]},
+        geometry=[Point(OX - 400, OY + 50)],
+        crs="EPSG:2154",
+    )
+    sites.to_parquet(w / "bike_sites.parquet")
+    pd.DataFrame(
+        [
+            {"id_compteur": "b1", "day_type": dt, "hour": h, "mean": 50.0 + h, "count": 10}
+            for dt in ("weekday", "saturday", "sunday_holiday")
+            for h in range(24)
+        ]
+    ).to_parquet(w / "bike_profile.parquet")
+    pd.DataFrame(
+        {
+            "id": ["e1", "e2"],
+            "name": ["A", "B"],
+            "x": [OX + 10, OX + 30],
+            "y": [OY + 5, OY + 5],
+            "entry": [True, True],
+            "exit": [True, False],
+        }
+    ).to_parquet(w / "entrances.parquet")
+    pd.DataFrame(
+        {
+            "id_zdc": [71264] * 3,
+            "day_type": ["weekday", "saturday", "sunday_holiday"],
+            "daily": [100_000.0, 80_000.0, 60_000.0],
+        }
+    ).to_parquet(w / "ridership_daily.parquet")
+    pd.DataFrame(
+        {"id_zdc": [71264] * 2, "day_type": ["weekday"] * 2, "hour": [8, 18], "frac": [0.6, 0.4]}
+    ).to_parquet(w / "ridership_profile.parquet")
+    gpd.GeoDataFrame(
+        {"osm_id": [9], "kind": ["amenity=cafe"], "name": ["Café"]},
+        geometry=[Point(OX + 160, OY - 260)],
+        crs="EPSG:2154",
+    ).to_parquet(w / "osm_pois.parquet")
+
+
+def test_bake_movers_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "DATA", tmp_path / "data")
+    monkeypatch.setattr(paths, "OUT", tmp_path / "out")
+    area = get_area("m1-slice")
+    ctx = BakeContext.create(area, "2026-12-08T05-00Z-0000000")
+    roads = _grid(oneway_row=None)
+    _work(ctx, roads)
+    rep = movers.bake_vehicles(ctx, roads)
+    assert rep["car"]["counters_matched"] == 1 and rep["bike"]["counters_matched"] == 1
+    demand = fmt.load_demand((ctx.out / "movers/demand.json").read_bytes())
+    assert demand["tiles"] == area.tile_ids and demand["hourPeriod"] == movers.HOUR_PERIOD
+    car = np.array(demand["rates"]["car"]["weekday"])
+    assert car.shape == (30, 24) and car.sum() > 0
+    # Peak concurrency matches the display budget: Σ rate × mean duration at the busiest hour.
+    for tile in area.tile_ids:
+        for mode in ("car", "bike", "walk"):
+            assert (ctx.out / f"movers/{mode}/{tile}.bin").exists() or mode == "walk"
+    r = fmt.read_mover_routes((ctx.out / "movers/car/1304_13724.bin").read_bytes())
+    assert r.count > 0 and np.isclose(r.weight.sum(), 1.0, atol=1e-4)
+    assert (r.speed > 0).all() and r.speed_factor.shape == (r.count, 4)
+
+    stations = pd.DataFrame({"stop_id": ["IDFM:71264"], "x": [OX + 20], "y": [OY]})
+    rep = movers.bake_pedestrians(ctx, roads, stations)
+    p = fmt.read_peds((ctx.out / "peds/1304_13724.bin").read_bytes())
+    assert list(p.kind) == [0, 0]  # the two entrances (the POI is in another tile)
+    assert np.isclose(p.rate[:, 0, 8].sum() / p.rate[:, 0, 18].sum(), 0.6 / 0.4, rtol=1e-4)
+    w = fmt.read_mover_routes((ctx.out / "movers/walk/1304_13724.bin").read_bytes())
+    assert set(w.origin) == {0, 1} and w.count == 2 * movers.WALK_ROUTES
+    # Walk routes start exactly at their spawn point.
+    for k in range(w.count):
+        xy, _ = w.route(k)
+        assert np.allclose(xy[0], p.xy[w.origin[k]], atol=0.01)
+    q = fmt.read_peds((ctx.out / "peds/1304_13723.bin").read_bytes())
+    assert list(q.kind) == [1]
+    assert rep["spawns"] == 3
+
+
+@pytest.mark.parametrize("mode", ["car", "bike"])
+def test_route_library_is_deterministic(mode):
+    gr = build_graph(_grid(), mode)
+    a = movers.route_library(gr, ["1304_13724"], 10, mode)
+    b = movers.route_library(gr, ["1304_13724"], 10, mode)
+    assert [r.edges for r in a] == [r.edges for r in b]

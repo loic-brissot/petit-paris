@@ -130,6 +130,11 @@ trips file. `assets/current.json` is `{ "schema": 1, "build", "manifest": "v{bui
   tile rates and route weights so edge loads match the counter profiles (§6, P5).
 - **Pedestrian spawns** `peds/{tile}.bin`: points (station entrances and POIs) with departures per hour per
   day type. Walk routes start at these points; walk demand lives here, not in `demand.json`.
+- **Display scale**: counters and ridership give real flows (≈ 100 k car departures/hour in the bake bbox),
+  far more than the instance caps. The pipeline fits the *relative* flows to the counters, then scales
+  rates so that at the busiest hour about 1 200 cars and 600 bikes are on screen across the slice, and the
+  busiest tile has about 250 pedestrians from station entrances (POIs add a few per hour each). The scale
+  factors are logged by the bake.
 - **Client generation (deterministic)**: for each 5-minute slot `s`, mode `m`, tile `k`: the RNG is seeded
   with `hashSeed("{serviceDay}:{m}:{k}:{s}")`. The departure count is Poisson(rate × 5 min) (car/bike: the
   tile rate; walk: each spawn point's rate). Each departure picks a route (by weight; walk: among the routes

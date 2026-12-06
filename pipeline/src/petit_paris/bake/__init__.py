@@ -53,7 +53,7 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings", "ground", "transit")
+STAGES = ("buildings", "ground", "transit", "movers")
 
 
 def today_paris() -> date:
@@ -87,4 +87,19 @@ def run(
         from .transit import bake_transit, service_days
 
         bake_transit(ctx, service_days(day or today_paris()))
+    if "movers" in stages:
+        import geopandas as gpd
+        import polars as pl
+
+        from .movers import bake_pedestrians, bake_vehicles
+
+        roads = gpd.read_parquet(ctx.work / "osm_roads.parquet")
+        bake_vehicles(ctx, roads)
+        stations = (
+            pl.read_parquet(ctx.work / "gtfs_stops.parquet")
+            .filter(pl.col("location_type") == "1")
+            .select("stop_id", "x", "y")
+            .to_pandas()
+        )
+        bake_pedestrians(ctx, roads, stations)
     return ctx
