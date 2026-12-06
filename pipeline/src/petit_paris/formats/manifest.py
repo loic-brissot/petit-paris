@@ -16,6 +16,7 @@ from ._json import (
     int_,
     list_,
     loads,
+    num,
     obj_,
     str_,
 )
@@ -67,6 +68,7 @@ class Manifest(TypedDict):
     schema: int
     build: str
     area: Area
+    waterZ: float
     sources: list[Source]
     calendar: dict[str, DayType]
     tiles: dict[str, TileEntry]
@@ -105,6 +107,8 @@ def validate_manifest(o: dict[str, Any]) -> Manifest:
     str_(o.get("build"), "$.build", BUILD_RE)
     area = obj_(o.get("area"), "$.area")
     str_(area.get("name"), "$.area.name")
+    if "waterZ" in o and num(o["waterZ"], "$.waterZ") > 0:
+        raise fail("$.waterZ", "must be <= 0")
     area_tiles = [
         str_(t, f"$.area.tiles[{k}]", TILE_RE)
         for k, t in enumerate(list_(area.get("tiles"), "$.area.tiles"))

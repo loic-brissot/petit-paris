@@ -25,8 +25,8 @@ export const GROUND = {
   street: "#e1d3bc",
   quay: "#e8dcc6",
   park: "#cfe3c8",
-  water: "#8fc1cf",
-  waterDeep: "#6fa7ba",
+  water: "#6fb4d8",
+  waterDeep: "#5497bf",
   treeCrown: "#9cc78f",
   treeTrunk: "#9b7b5c",
 } as const;
