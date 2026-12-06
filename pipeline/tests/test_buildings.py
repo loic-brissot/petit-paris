@@ -6,10 +6,11 @@ import geopandas as gpd
 import numpy as np
 from shapely.geometry import Polygon, box
 
+from petit_paris import landmarks
 from petit_paris.bake import buildings as bld
 from petit_paris.bake import gltf, mesh, tiles
 from petit_paris.formats import glb
-from petit_paris.geo import CITY_ORIGIN
+from petit_paris.geo import CITY_ORIGIN, wgs84_to_l93
 
 X0, Y0 = 651_000.0, 6_862_000.0  # tile 1302_13724
 TILE = "1302_13724"
@@ -218,3 +219,41 @@ def test_part_assignment_is_global_and_one_to_one():
     asg = bld.assign_parts(b, parts)
     assert sum(len(v) for v in asg.values()) == 1
     assert bld.assign_parts(b, None) == {}
+
+
+def _at(hero_key: str, w: float, h: float):
+    hero = next(x for x in landmarks.HEROES if x.key == hero_key)
+    x, y = wgs84_to_l93(*hero.lonlat)
+    return box(x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+
+
+def test_hero_overrides_replace_the_footprint_extrusion():
+    b = gpd.GeoDataFrame(
+        [
+            {"id": 1, "tile": TILE, "height": 47.0, "h_max": 59.0, "tissu": "IGH", "church": False,
+             "period": 1, "roof": "mansard", "roof_mat": "A"},
+            {"id": 2, "tile": TILE, "height": 11.0, "h_max": 24.0, "tissu": "ER", "church": False,
+             "period": 9, "roof": "flat", "roof_mat": "A"},
+            {"id": 3, "tile": TILE, "height": 14.0, "h_max": 23.0, "tissu": "ER", "church": False,
+             "period": 9, "roof": "flat", "roof_mat": "A"},
+            {"id": 4, "tile": TILE, "height": 20.0, "h_max": 20.0, "tissu": "IGH", "church": False,
+             "period": 1, "roof": "mansard", "roof_mat": "A"},
+        ],
+        geometry=[_at("tour-saint-jacques", 12, 13), _at("pyramide-du-louvre", 35, 35),
+                  _at("canopee-des-halles", 120, 60), _box(0, 0, 10, 10)],
+        crs="EPSG:2154",
+    )  # fmt: skip
+    assert landmarks.curated_ids(b) == {1, 2, 3}  # the IGH slab elsewhere is not a landmark
+    for lod in (bld.lod0, bld.lod1):
+        a = lod(b).arrays()
+        pos, col = a["position"], a["color"]
+        x, y = pos[:, 0] + CITY_ORIGIN[0], pos[:, 1] + CITY_ORIGIN[1]
+        tx, ty = wgs84_to_l93(2.34892, 48.858)
+        tower = np.hypot(x - tx, y - ty) < 9
+        assert np.isclose(pos[tower, 2].max(), 54.0)  # the statue, not Apur's 59 m h_max
+        glass = np.round(bld.HERO_MATERIALS["glass"] * 255).astype(np.uint8)
+        g = (col[:, :3] == glass).all(axis=1)
+        assert g.any() and np.isclose(pos[g, 2].max(), 21.6)
+        gold = np.round(bld.HERO_MATERIALS["gold"] * 255).astype(np.uint8)
+        k = (col[:, :3] == gold).all(axis=1)
+        assert k.any() and np.isclose(pos[k, 2].max(), 14.5)

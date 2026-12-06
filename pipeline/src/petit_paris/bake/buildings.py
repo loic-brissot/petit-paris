@@ -53,6 +53,15 @@ ROOF_COLOURS = {
     "slate": srgb("#7d8996"),  # landmark pitched roofs: lead and slate
     "copper": srgb("#9cc2ae"),  # domes: weathered copper
 }
+# Hero pieces (landmarks.py) → linear rgb. `roof_*` is the pyramid-top version of a prism material.
+HERO_MATERIALS = {
+    "stone": MONUMENT,
+    "stone_light": srgb("#e4e2da"),
+    "roof_stone": srgb("#cfcdc4"),
+    "glass": srgb("#b9dbe8"),
+    "glass_wall": srgb("#cfe0dc"),
+    "gold": srgb("#e1bf5c"),
+}
 LANDMARK_ROOFS = {
     "gabled": "slate",
     "hipped": "slate",
@@ -270,10 +279,16 @@ def _is_number(v) -> bool:
 
 
 def add_landmark(mb: MeshBuilder, poly: Polygon, row, parts: list[dict], claimed,
-                 wall_base: float | np.ndarray, seed_byte: int) -> None:  # fmt: skip
-    """One landmark: its parts with their roofs, the footprint's uncovered remainder as a plain
-    extrusion; with no parts, the footprint to `h_max` (churches: with a pitched roof)."""
+                 wall_base: float | np.ndarray, seed_byte: int,
+                 hero: landmarks.Hero | None = None) -> None:  # fmt: skip
+    """One landmark: a curated hero model, else its parts with their roofs plus the footprint's
+    uncovered remainder as a plain extrusion; with no parts, the footprint to `h_max` (churches:
+    with a pitched roof)."""
     wall = MONUMENT
+    if hero is not None:
+        for tris, material in hero.build(poly):
+            mb.add_flat(tris, rgba(HERO_MATERIALS[material], seed_byte, np.ones(tris.shape[:2])))
+        return
     church = bool(getattr(row, "church", False))
     h_max = _num(getattr(row, "h_max", None))
     h_med = float(row.height)
@@ -318,6 +333,7 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
     is_lm = lm_all.loc[[b.Index for b in rows]].to_numpy()
     lm_parts = resolve_parts(buildings, parts)
     claimed = claimed_union(lm_parts)
+    heroes = landmarks.match(buildings)
     # A landmark's roofline is uneven: it never hides the walls of its neighbours.
     heights = np.array([0.0 if m else float(b.height) for b, m in zip(rows, is_lm, strict=True)])
     bases = party_wall_heights(polys, heights)
@@ -326,7 +342,7 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
         if m:
             focus = (poly.centroid.x, poly.centroid.y)
             ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus)
-            add_landmark(mb, poly, b, ps, claimed, base, seed(b.id))
+            add_landmark(mb, poly, b, ps, claimed, base, seed(b.id), heroes.get(int(b.id)))
             continue
         period = None if b.period is None or b.period != b.period else int(b.period)
         add_building(
@@ -394,6 +410,7 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
     lm = buildings[lm_mask]
     lm_parts = resolve_parts(buildings, parts)
     claimed = claimed_union(lm_parts)
+    heroes = landmarks.match(buildings)
     for b in lm.itertuples():
         poly = _local(b.geometry).simplify(LOD1_LANDMARK_SIMPLIFY, preserve_topology=True)
         if poly.is_empty or poly.geom_type != "Polygon" or poly.area < 8.0:
@@ -401,5 +418,5 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
         focus = (poly.centroid.x, poly.centroid.y)
         ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus,
                             LOD1_LANDMARK_SIMPLIFY, LOD1_MIN_PART_AREA)  # fmt: skip
-        add_landmark(mb, poly, b, ps, claimed, 0.0, seed(b.id))
+        add_landmark(mb, poly, b, ps, claimed, 0.0, seed(b.id), heroes.get(int(b.id)))
     return mb
