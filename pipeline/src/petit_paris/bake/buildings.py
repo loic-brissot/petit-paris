@@ -61,6 +61,16 @@ HERO_MATERIALS = {
     "glass": srgb("#b9dbe8"),
     "glass_wall": srgb("#cfe0dc"),
     "gold": srgb("#e1bf5c"),
+    "white": srgb("#f4f1ea"),  # Sacré-Cœur travertine
+    "copper": ROOF_COLOURS["copper"],
+    "slate": ROOF_COLOURS["slate"],
+    "dark_glass": srgb("#3c4652"),
+    "duct_blue": srgb("#2f6fd0"),
+    "duct_green": srgb("#3aa05a"),
+    "duct_yellow": srgb("#f2c230"),
+    "duct_red": srgb("#d8402f"),
+    "aluminium": srgb("#c9ccd0"),
+    "aluminium_dark": srgb("#8d939a"),
 }
 LANDMARK_ROOFS = {
     "gabled": "slate",
@@ -323,6 +333,15 @@ def add_landmark(mb: MeshBuilder, poly: Polygon, row, parts: list[dict], claimed
         add_building(mb, g, h_med, row.roof, wall, roof_colour(row.roof, row.roof_mat), seed_byte)
 
 
+def add_point_heroes(mb: MeshBuilder, heroes: list[landmarks.Hero]) -> MeshBuilder:
+    """Point heroes (`landmarks.POINT_HEROES`): at their own point, replacing no footprint."""
+    for h in heroes:
+        sb = zlib.crc32(h.key.encode()) % 256
+        for tris, material in h.point_pieces():
+            mb.add_flat(tris, rgba(HERO_MATERIALS[material], sb, np.ones(tris.shape[:2])))
+    return mb
+
+
 def _add_part(mb, poly, z0, eave, roof, wall_rgb, seed_byte, wall_base, focus=None) -> None:
     w, bottom, r = part_mesh(poly, z0, eave, roof, wall_base, focus)
     mb.add_flat(w, rgba(wall_rgb, seed_byte, np.where(bottom, AO_BASE, 1.0)))
@@ -332,7 +351,10 @@ def _add_part(mb, poly, z0, eave, roof, wall_rgb, seed_byte, wall_base, focus=No
 
 
 def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
-         parts: gpd.GeoDataFrame | Assigned | None = None) -> MeshBuilder:  # fmt: skip
+         parts: gpd.GeoDataFrame | Assigned | None = None,
+         landmarks_mb: MeshBuilder | None = None) -> MeshBuilder:  # fmt: skip
+    """Full-detail buildings. Landmarks go to `landmarks_mb` if given (the `landmarks` group),
+    else into the returned mesh."""
     rows, polys = [], []
     for b in buildings.itertuples():
         poly = _local(b.geometry).simplify(simplify, preserve_topology=True)
@@ -349,11 +371,12 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
     heights = np.array([0.0 if m else float(b.height) for b, m in zip(rows, is_lm, strict=True)])
     bases = party_wall_heights(polys, heights)
     mb = MeshBuilder()
+    lmb = landmarks_mb if landmarks_mb is not None else mb
     for b, poly, base, m in zip(rows, polys, bases, is_lm, strict=True):
         if m:
             focus = (poly.centroid.x, poly.centroid.y)
             ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus)
-            add_landmark(mb, poly, b, ps, claimed, base, seed(b.id), heroes.get(int(b.id)))
+            add_landmark(lmb, poly, b, ps, claimed, base, seed(b.id), heroes.get(int(b.id)))
             continue
         period = period_of(b.period)
         add_building(
@@ -402,7 +425,9 @@ def blocks(buildings: gpd.GeoDataFrame, gap: float = 0.6) -> list[dict]:
 
 
 def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
-         parts: gpd.GeoDataFrame | Assigned | None = None) -> MeshBuilder:  # fmt: skip
+         parts: gpd.GeoDataFrame | Assigned | None = None,
+         landmarks_mb: MeshBuilder | None = None) -> MeshBuilder:  # fmt: skip
+    """Blocks; landmarks as `lod0` places them."""
     mb = MeshBuilder()
     lm_mask = landmark_mask(buildings)
     for blk in blocks(buildings[~lm_mask]):
@@ -416,7 +441,7 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
             r = roof_colour(blk["roof"], blk["roof_mat"])
             add_building(mb, poly, blk["height"], "flat", w, r, seed(blk["id"]))
     # Landmarks keep their own silhouette: coarser outline, small parts dropped.
-    landmark_mesh(buildings, parts, mb=mb)
+    landmark_mesh(buildings, parts, mb=landmarks_mb if landmarks_mb is not None else mb)
     return mb
 
 

@@ -22,6 +22,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon, box
 
+from .. import landmarks
 from ..formats import glb
 from ..formats.manifest import supertile_of
 from ..geo import CITY_ORIGIN, Tile
@@ -157,8 +158,9 @@ def supertile_groups(
     region = shapely.union_all([box(*Tile.from_id(t).bounds_l93) for t in tiles])
     groups = {
         "buildings": block_mesh(buildings[~lm], lv),
-        "landmarks": bld.landmark_mesh(
-            buildings, parts, lv.landmark_simplify, lv.landmark_min_part
+        "landmarks": bld.add_point_heroes(
+            bld.landmark_mesh(buildings, parts, lv.landmark_simplify, lv.landmark_min_part),
+            landmarks.point_heroes_in(tiles),
         ),
         **ground_meshes(region, osm, lv),
     }
