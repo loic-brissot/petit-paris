@@ -3,7 +3,12 @@
 import type { MeshLambertMaterial } from "three";
 import { config } from "./config";
 import { SimClock } from "./core/clock";
-import { moverRoutesPath, parseWeather, readMoverRoutes } from "./data/formats";
+import {
+  DEFAULT_WATER_Z,
+  moverRoutesPath,
+  parseWeather,
+  readMoverRoutes,
+} from "./data/formats";
 import { type Build, fetchBin, fetchJson, loadBuild } from "./data/source";
 import { TileStreamer } from "./data/tiles";
 import { t } from "./i18n";
@@ -44,6 +49,7 @@ world.setTier(auto ? guessTier(gpu) : (choice as Tier));
 
 async function boot(): Promise<void> {
   const build = await loadBuild(config.data);
+  world.setWaterZ(build.manifest.waterZ ?? DEFAULT_WATER_Z);
   const tiles = new TileStreamer(build, tileMaterial);
   tiles.lodNear = world.settings.lodNear;
   world.scene.add(tiles.group);

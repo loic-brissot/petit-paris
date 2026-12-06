@@ -128,6 +128,7 @@ Written last by `publish`, after every file of the build is uploaded.
   "schema": 1,
   "build": "2026-12-08T05-00Z-1a2b3c4",
   "area": { "name": "m1-slice", "tiles": ["1301_13722"] },
+  "waterZ": -4,
   "sources": [{ "id": "apur-emprise-batie", "fetched": "2026-12-08", "licence": "ODbL-1.0" }],
   "calendar": { "2026-12-08": "weekday" },
   "tiles": { "1301_13722": { "buildings": ["lod0.glb", "lod1.glb"], "ground": "ground.glb", "bytes": 412345 } },
@@ -153,6 +154,7 @@ Written last by `publish`, after every file of the build is uploaded.
 | `build` | string | Must equal the directory's build id |
 | `area.name` | string | Bake area (`m1-slice`) |
 | `area.tiles` | string[] | Tiles with buildings, ground and movers, sorted by `(i, j)` |
+| `waterZ` | number ≤ 0, optional | Height (m) of the baked water surface. The client keeps its underlay below it. Absent in older builds: assume `-4` |
 | `sources[]` | `{id, fetched: YYYY-MM-DD, licence: SPDX-like}` | One per ingested source, for attribution |
 | `calendar` | `{YYYY-MM-DD: dayType}` | Day type of every service day (at least every `transit.serviceDays`) |
 | `tiles` | `{tileId: TileEntry}` | Exactly one entry per `area.tiles` |

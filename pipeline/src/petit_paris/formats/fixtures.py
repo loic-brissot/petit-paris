@@ -479,6 +479,7 @@ def build_fixtures() -> dict[str, bytes]:
             "schema": 1,
             "build": BUILD,
             "area": {"name": "fixtures", "tiles": [TILE]},
+            "waterZ": -4.0,
             "sources": [
                 {"id": "apur-emprise-batie", "fetched": DAY, "licence": "ODbL-1.0"},
                 {"id": "idfm-gtfs", "fetched": DAY, "licence": "ODbL-1.0"},

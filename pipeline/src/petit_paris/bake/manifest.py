@@ -13,6 +13,7 @@ from datetime import date
 from ..calendar import day_type
 from ..formats.manifest import MODES, Manifest, dump_manifest
 from . import BakeContext
+from .ground import WATER_Z
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ def build_manifest(ctx: BakeContext) -> Manifest:
         "schema": 1,
         "build": ctx.build,
         "area": {"name": ctx.area.name, "tiles": ctx.area.tile_ids},
+        "waterZ": WATER_Z,
         "sources": [
             {"id": s["id"], "fetched": s["fetched"], "licence": s["licence"]}
             for s in sources.values()

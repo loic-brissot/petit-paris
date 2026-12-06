@@ -22,7 +22,7 @@ COLOURS = {
     "street": srgb("#d8c9b2"),
     "plaza": srgb("#e9dcc6"),
     "park": srgb("#cfe3c8"),
-    "water": srgb("#8fc1cf"),
+    "water": srgb("#6fb4d8"),
     "quay": srgb("#cbbda6"),
     "bridge": srgb("#d9cdb9"),
     "trunk": srgb("#9a7b5f"),

@@ -9,12 +9,15 @@ import {
   arr,
   fail,
   int,
+  num,
   obj,
   oneOf,
   root,
   str,
   strictlyAscending,
 } from "./json";
+
+export const DEFAULT_WATER_Z = -4;
 
 export const MODES = ["car", "bike", "walk"] as const;
 export type Mode = (typeof MODES)[number];
@@ -41,6 +44,8 @@ export interface Manifest {
   schema: 1;
   build: string;
   area: { name: string; tiles: string[] };
+  /** Height of the water surface (m, ≤ 0). Absent in builds before M1.1: use `DEFAULT_WATER_Z`. */
+  waterZ?: number;
   sources: Source[];
   calendar: Record<string, DayType>;
   tiles: Record<string, TileEntry>;
@@ -69,6 +74,8 @@ export function parseManifest(input: unknown): Manifest {
   str(o.build, "$.build", BUILD_RE);
   const area = obj(o.area, "$.area");
   str(area.name, "$.area.name");
+  if (o.waterZ !== undefined && num(o.waterZ, "$.waterZ") > 0)
+    throw fail("$.waterZ", "must be <= 0");
   const areaTiles = arr(area.tiles, "$.area.tiles").map((t, k) =>
     str(t, `$.area.tiles[${k}]`, TILE_RE),
   );

@@ -14,11 +14,15 @@ import {
   SRGBColorSpace,
   WebGLRenderer,
 } from "three";
+import { DEFAULT_WATER_Z } from "../data/formats";
 import { CameraRig } from "./camera";
 import { shared } from "./materials";
 import { PostFX } from "./postfx";
 import { GROUND, SKY } from "./palette";
 import { SETTINGS, type Tier, type TierSettings } from "./quality";
+
+/** Metres between the water surface and the underlay plane. */
+const UNDERLAY_DEPTH = 4;
 
 export class World {
   readonly renderer: WebGLRenderer;
@@ -56,16 +60,20 @@ export class World {
     this.sun.position.set(-600, 1000, 400);
     // Paper under and around the tiles, so the map never ends in a void.
     this.underlay = new Mesh(
-      new PlaneGeometry(40000, 40000)
-        .rotateX(-Math.PI / 2)
-        .translate(0, -2.5, 0),
+      new PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2),
       new MeshLambertMaterial({ color: GROUND.street }),
     );
     this.underlay.name = "underlay";
+    this.setWaterZ(DEFAULT_WATER_Z);
     this.underlay.receiveShadow = true;
     this.scene.add(this.underlay);
     window.addEventListener("resize", () => this.resize());
     this.resize();
+  }
+
+  /** Keep the paper well below the river bed, or it hides the water. */
+  setWaterZ(waterZ: number): void {
+    this.underlay.position.y = waterZ - UNDERLAY_DEPTH;
   }
 
   setTier(tier: Tier): void {

@@ -143,6 +143,10 @@ describe("JSON fixtures", () => {
       (expected["tiles/1301_13722/lod0.glb"]!.byteLength as number) +
         (expected["tiles/1301_13722/ground.glb"]!.byteLength as number),
     );
+    expect(m.waterZ).toBe(-4);
+    expect(() =>
+      parseManifest({ ...JSON.parse(text("manifest.json")), waterZ: 2 }),
+    ).toThrow();
     expect(dayTypeOf(m, "2026-12-08")).toBe("weekday");
     expect(dayTypeOf(m, "2026-12-12")).toBe("saturday");
     expect(dayTypeOf(m, "2026-12-13")).toBe("sunday_holiday");
