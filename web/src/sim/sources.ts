@@ -3,22 +3,42 @@
 
 import { fetchBin, fetchJson } from "../data/source";
 import { DebugSource } from "./debug";
+import { PolylineGraph } from "./graph";
+import { loadMoverData } from "./moverdata";
 import type { BuildInfo, FromWorker } from "./protocol";
 import type { SimSource } from "./sim";
 import { TransitSource } from "./transit";
+import { VelibSource } from "./velib";
 
 export type Post = (m: FromWorker) => void;
+
+async function velib(build: BuildInfo, post: Post): Promise<VelibSource> {
+  // Rides follow the bike network when the build has one, else straight lines.
+  const data = await loadMoverData(build, fetchJson, fetchBin).catch(
+    () => null,
+  );
+  let graph: PolylineGraph | null = null;
+  for (const r of data?.routes.bike ?? []) {
+    if (!r) continue;
+    graph ??= new PolylineGraph();
+    for (let k = 0; k < r.count; k++)
+      graph.addPolyline(r.xy, r.vertexOffset[k]!, r.vertexOffset[k + 1]!);
+  }
+  const src = new VelibSource(build, fetchJson, graph, post);
+  await src.start();
+  return src;
+}
 
 export async function createSources(
   build: BuildInfo,
   debug: Set<string>,
   post: Post,
 ): Promise<SimSource[]> {
-  void post;
   const out: SimSource[] = [];
   if (debug.has("movers")) out.push(new DebugSource());
   const results = await Promise.allSettled([
     TransitSource.load(build, fetchJson, fetchBin),
+    velib(build, post),
   ]);
   for (const r of results) {
     if (r.status === "fulfilled") out.push(r.value);

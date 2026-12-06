@@ -16,6 +16,7 @@ import {
 } from "./render/quality";
 import { setXray, tileMaterial } from "./render/materials";
 import { TransitLayer } from "./render/transit";
+import { VelibLayer } from "./render/velib";
 import { Movers } from "./render/movers";
 import { World } from "./render/world";
 import { SimHost } from "./sim/host";
@@ -65,7 +66,14 @@ async function boot(): Promise<void> {
   const sim = new SimHost(build, config.debug);
   const movers = new Movers();
   world.scene.add(movers.group);
-  sim.onFrame = (v) => movers.copy(v);
+  // Vélib' stations: the worker sends the stations in view once, then their fill every frame.
+  const velib = new VelibLayer();
+  world.scene.add(velib.group);
+  sim.onVelibStations = (st) => velib.setStations(st);
+  sim.onFrame = (v) => {
+    movers.copy(v);
+    velib.update(v.stations, world.rig.width);
+  };
   world.onFrame.add(() => {
     const r = world.rig;
     movers.setWidth(r.width);
@@ -103,7 +111,16 @@ async function boot(): Promise<void> {
   if (config.debug.has("xray")) toggleXray(true);
 
   Object.assign(window, {
-    petitParis: { world, clock, tiles, sim, movers, transit, toggleXray },
+    petitParis: {
+      world,
+      clock,
+      tiles,
+      sim,
+      movers,
+      transit,
+      velib,
+      toggleXray,
+    },
   });
   status.textContent = build.demo ? t(lang, "demoData") : "";
   status.hidden = !build.demo;
@@ -122,6 +139,7 @@ async function boot(): Promise<void> {
             .map(([k, n]) => `${k} ${n}`)
             .join(" "),
           worker: `${sim.shared ? "SAB" : "transfer"}`,
+          "vélib age": velibAge(sim.status.get("velibFetched")),
           "sim time": new Date(clock.now()).toISOString().slice(11, 19) + "Z",
         };
       },
@@ -147,6 +165,11 @@ async function boot(): Promise<void> {
     };
     world.onFrame.add(sample);
   }
+}
+
+function velibAge(fetched: unknown): string {
+  if (typeof fetched !== "number") return "–";
+  return `${Math.round((Date.now() / 1000 - fetched) / 60)} min`;
 }
 
 world.start();
