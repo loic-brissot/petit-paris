@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 import numpy as np
 
@@ -14,13 +14,15 @@ from ._json import dumps, enum, int_, list_, loads, num, obj_, str_
 COLOR_RE = re.compile(r"^#[0-9a-f]{6}$")
 SHAPES_MAGIC = b"PPSH"
 TRIPS_MAGIC = b"PPTR"
+# Route modes, in the order a station lists them (`Station.modes`).
+TRANSIT_MODES = ("metro", "rer", "tram")
 
 
 class Route(TypedDict):
     id: str
     short: str
     long: str
-    mode: Literal["metro", "rer"]
+    mode: Literal["metro", "rer", "tram"]
     color: str
     textColor: str
 
@@ -31,6 +33,13 @@ class Station(TypedDict):
     x: float
     y: float
     routes: list[int]
+    modes: NotRequired[list[str]]
+
+
+def station_modes(routes: list[Route], station: Station) -> list[str]:
+    """Modes served by a station, in `TRANSIT_MODES` order (what `Station.modes` must hold)."""
+    served = {routes[r]["mode"] for r in station["routes"]}
+    return [m for m in TRANSIT_MODES if m in served]
 
 
 def dump_routes(routes: list[Route]) -> bytes:
@@ -47,7 +56,7 @@ def validate_routes(o: dict[str, Any]) -> dict[str, Any]:
         r = obj_(r, p)
         for key in ("id", "short", "long"):
             str_(r.get(key), f"{p}.{key}")
-        enum(r.get("mode"), f"{p}.mode", ("metro", "rer"))
+        enum(r.get("mode"), f"{p}.mode", TRANSIT_MODES)
         str_(r.get("color"), f"{p}.color", COLOR_RE)
         str_(r.get("textColor"), f"{p}.textColor", COLOR_RE)
     return o
@@ -72,6 +81,10 @@ def validate_stations(o: dict[str, Any]) -> dict[str, Any]:
         rs = [int_(r, f"{p}.routes[]", min_=0) for r in list_(s.get("routes"), f"{p}.routes")]
         if rs != sorted(set(rs)):
             raise FormatError(f"{p}.routes: must be strictly ascending")
+        if "modes" in s:
+            ms = [enum(m, f"{p}.modes[]", TRANSIT_MODES) for m in list_(s["modes"], f"{p}.modes")]
+            if ms != [m for m in TRANSIT_MODES if m in ms] or not ms:
+                raise FormatError(f"{p}.modes: non-empty, unique, in {TRANSIT_MODES} order")
     return o
 
 

@@ -1,6 +1,6 @@
 # Data formats (normative)
 
-Status: schema 1, M1 (2026-12-06). This is the contract between the pipeline (`pipeline/`), the live-feed
+Status: M2 contracts (2026-12-06): two build layers (§2), supertiles, landmarks, tram, search. This is the contract between the pipeline (`pipeline/`), the live-feed
 Lambdas (`lambdas/`) and the web client (`web/`). [M1-PLAN.md §5](M1-PLAN.md#5-data-contracts) gives the
 intent; this file gives the bytes. Where they disagree, this file wins and M1-PLAN must be fixed.
 
@@ -35,7 +35,7 @@ under `fixtures/` runs both suites in pre-commit, so a writer/reader mismatch ca
 - **Service day**: `YYYY-MM-DD`, the GTFS service date.
 - **Local hour** (`0…23`): wall-clock hour in `Europe/Paris`. Used by ambient demand and pedestrian spawns.
 - **Day type**: `weekday` (Mon–Fri), `saturday`, `sunday_holiday` (Sunday or French public holiday). For
-  the baked service days the manifest's `calendar` is authoritative; outside it, use the weekday rule
+  the baked service days the transit manifest's `calendar` is authoritative; outside it, use the weekday rule
   without holidays. In binary arrays day types are indexed `0 weekday, 1 saturday, 2 sunday_holiday`.
 - **Speed periods** (indices `0 night, 1 amPeak, 2 midday, 3 pmPeak`): the local hour → period map is
   `movers/demand.json` → `hourPeriod`, so it is data, not code.
@@ -52,7 +52,8 @@ under `fixtures/` runs both suites in pre-commit, so a writer/reader mismatch ca
 
 - UTF-8, no BOM, a single trailing `\n`. Writers emit compact JSON (`separators=(",", ":")`,
   `ensure_ascii=False`); readers must not depend on whitespace or key order.
-- Every top-level object has `"schema": 1` (integer). Readers **reject** an unknown `schema`.
+- Every top-level object has an integer `"schema"`: `2` for `current.json` and the manifests (§2),
+  `1` for every other file. Readers **reject** an unknown `schema`.
 - Readers **ignore unknown keys**. Adding an optional key is not a schema change; removing, renaming or
   changing the meaning of a key is, and bumps `schema`.
 - Numbers: integers where this file says `int`. World coordinates are rounded to 0.01 m in JSON.
@@ -100,46 +101,49 @@ All `.bin` files share one container layout:
 
 ### 1.6 Hosting
 
-- `assets/v{build}/…` is immutable (`Cache-Control: public, max-age=31536000, immutable`). Every path in
-  the manifest is relative to `assets/v{build}/`.
+- A build is one of two **layers**, published and pruned on its own: the *world* layer (buildings,
+  ground, supertiles, landmarks, movers, Vélib' placement, search; baked weekly) under
+  `assets/world/v{build}/`, and the *transit* layer (GTFS; baked daily) under
+  `assets/transit/v{build}/`. Both are immutable (`Cache-Control: public, max-age=31536000,
+  immutable`), so a browser keeps the world tiles across days. Every path in a layer's manifest is
+  relative to that layer's directory.
 - `assets/current.json` and `live/…` are short-lived (CloudFront TTL 30 s).
 - `.bin`, `.glb` and `.json` may be served with `Content-Encoding: br|gzip` (see M1-PLAN §9); the bytes in
   this file are the decoded bytes. `TileEntry.bytes` counts decoded GLB bytes.
 
-## 2. Build pointer and manifest
+## 2. Build pointer and manifests
 
 ### 2.1 `assets/current.json`
 
 ```json
-{"schema":1,"build":"2026-12-08T05-00Z-1a2b3c4","manifest":"v2026-12-08T05-00Z-1a2b3c4/manifest.json"}
+{"schema":2,"world":"2026-12-08T05-00Z-1a2b3c4","transit":"2026-12-09T05-00Z-9f8e7d6"}
 ```
 
 | Key | Type | Meaning |
 |---|---|---|
-| `build` | string | Live build id |
-| `manifest` | string | Path relative to `assets/`, always `v{build}/manifest.json` |
+| `world` | string | Live world build id. Its manifest is `world/v{world}/manifest.json` (relative to `assets/`) |
+| `transit` | string | Live transit build id. Its manifest is `transit/v{transit}/manifest.json` |
+| `paused` | `true`, optional | The kill switch fired: the client shows the "back soon" poster and loads nothing. `world` and `transit` may then be absent |
 
-Written last by `publish`, after every file of the build is uploaded.
+Written last by `publish`, after every file of the build is uploaded; publishing one layer keeps the
+other layer's id. The kill switch writes `{"schema":2,"paused":true}`. TTL 30 s, never cached by the
+browser.
 
-### 2.2 `assets/v{build}/manifest.json`
+### 2.2 `assets/world/v{build}/manifest.json`
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
+  "layer": "world",
   "build": "2026-12-08T05-00Z-1a2b3c4",
-  "area": { "name": "m1-slice", "tiles": ["1301_13722"] },
+  "area": { "name": "paris", "tiles": ["1301_13722"], "bounds": [-8960.5, -6020.25, 9240.0, 5400.75] },
   "waterZ": -4,
   "sources": [{ "id": "apur-emprise-batie", "fetched": "2026-12-08", "licence": "ODbL-1.0" }],
-  "calendar": { "2026-12-08": "weekday" },
   "tiles": { "1301_13722": { "buildings": ["lod0.glb", "lod1.glb"], "ground": "ground.glb", "bytes": 412345 } },
-  "transit": {
-    "serviceDays": ["2026-12-08"],
-    "routes": "transit/routes.json",
-    "shapes": "transit/shapes.bin",
-    "stations": "transit/stations.json",
-    "trips": "transit/{serviceDay}/{HH}.bin",
-    "tripHours": { "2026-12-08": [5, 6, 7, 25] }
-  },
+  "supertiles": { "325_3430": { "lod2": "lod2.glb", "bytes": 210345 } },
+  "landmarks": [{ "id": "tour-saint-jacques", "name": "Tour Saint-Jacques", "glb": "landmarks/tour-saint-jacques.glb",
+                  "footprint": "apur:75104000AB0012", "x": -355, "y": 245, "z": 0, "yaw": 0.25, "scale": 1 }],
+  "search": "search/index.json",
   "movers": {
     "modes": ["car", "bike", "walk"],
     "routes": "movers/{mode}/{tile}.bin",
@@ -151,24 +155,91 @@ Written last by `publish`, after every file of the build is uploaded.
 
 | Key | Type | Meaning |
 |---|---|---|
+| `layer` | `"world"` | |
 | `build` | string | Must equal the directory's build id |
-| `area.name` | string | Bake area (`m1-slice`) |
+| `area.name` | string | Bake area (`paris`, `m1-slice`) |
 | `area.tiles` | string[] | Tiles with buildings, ground and movers, sorted by `(i, j)` |
+| `area.bounds` | `[xmin, ymin, xmax, ymax]`, optional | World bbox of the area polygon (Paris without the bake margin). The client clamps panning to it + 1 km. Absent: the extent of `area.tiles` |
 | `waterZ` | number ≤ 0, optional | Height (m) of the baked water surface. The client keeps its underlay below it. Absent in older builds: assume `-4` |
-| `sources[]` | `{id, fetched: YYYY-MM-DD, licence: SPDX-like}` | One per ingested source, for attribution |
-| `calendar` | `{YYYY-MM-DD: dayType}` | Day type of every service day (at least every `transit.serviceDays`) |
+| `sources[]` | `{id, fetched: YYYY-MM-DD, licence: SPDX-like}` | One per source this layer used, for attribution |
 | `tiles` | `{tileId: TileEntry}` | Exactly one entry per `area.tiles` |
 | `TileEntry.buildings` | string[] | Building GLBs, index = LOD (`[0]` finest). Relative to `tiles/{tile}/`. `[]` if the tile has no buildings |
 | `TileEntry.ground` | string \| null | Ground GLB relative to `tiles/{tile}/` |
 | `TileEntry.bytes` | int | Sum of the encoded sizes of the tile's GLBs, for streaming priority |
-| `transit.serviceDays` | string[] | Baked service days, ascending |
-| `transit.routes` / `shapes` / `stations` | string | Paths |
-| `transit.trips` | string | Template; `{serviceDay}` = `YYYY-MM-DD`, `{HH}` = zero-padded service-day hour (`00`…, may be `≥ 24`) |
-| `transit.tripHours` | `{serviceDay: int[]}` | Ascending service-day hours that have a trips file. A missing hour has no active trip; don't fetch it |
+| `supertiles` | `{supertileId: SupertileEntry}`, optional | LOD2 (§3). Keys are exactly the supertiles of `area.tiles`. Absent: no LOD2, the client stays on LOD1 |
+| `SupertileEntry.lod2` | string \| null | LOD2 GLB relative to `supertiles/{id}/`; `null` if the supertile is empty |
+| `SupertileEntry.bytes` | int | Encoded size of the GLB |
+| `landmarks` | Landmark[], optional | Hand-modelled hero landmarks (§2.3). Absent or `[]`: none |
+| `search` | string, optional | Path of the search index (§9). Absent: no local search |
 | `movers.modes` | string[] | `car`, `bike`, `walk` |
 | `movers.routes` | string | Template; a file exists for every `mode × area.tiles` (possibly with 0 routes) |
 | `movers.demand` | string | Path |
 | `movers.peds` | string | Template; a file exists for every `area.tiles` |
+
+**Supertile id**: `"{I}_{J}"` with `I = ⌊i / 4⌋`, `J = ⌊j / 4⌋` (floor division, also for negative
+indices), so a supertile covers 4 × 4 tiles, 2 km × 2 km.
+
+The Vélib' placement (§8) lives in the world layer at a fixed path and is not listed here.
+
+### 2.3 Landmarks
+
+A hero landmark is a GLB (§3, kind `landmark`) in its own **local** space, placed by the client:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `id` | string `^[a-z0-9][a-z0-9-]*$` | Unique in the build; the GLB's `extras.petitParis.landmark` |
+| `name` | string | Display name (also in the search index, kind `landmark`) |
+| `glb` | string | Path relative to the world build, normally `landmarks/{id}.glb` |
+| `footprint` | string \| null | Id of the Apur footprint the model replaces. The tile and supertile bakes leave that footprint out, so the model is the only geometry there |
+| `x`, `y`, `z` | number | World position of the model's local origin (base centre) |
+| `yaw` | number in `[0, 2π)` | Rotation, CCW seen from above (in glTF space, about +Y) |
+| `scale` | number > 0 | Uniform scale |
+
+World matrix = translate(`x`, `z`, −`y`) · rotateY(`yaw`) · scale(`scale`) in glTF space. A landmark
+is drawn at every LOD. Landmarks built from OSM parts (no hand model) are not listed here: they stay
+in the tile GLBs, in the `landmarks` group (§3).
+
+### 2.4 `assets/transit/v{build}/manifest.json`
+
+```json
+{
+  "schema": 2,
+  "layer": "transit",
+  "build": "2026-12-09T05-00Z-9f8e7d6",
+  "sources": [{ "id": "idfm-gtfs", "fetched": "2026-12-09", "licence": "ODbL-1.0" }],
+  "calendar": { "2026-12-09": "weekday" },
+  "transit": {
+    "serviceDays": ["2026-12-09"],
+    "routes": "routes.json",
+    "shapes": "shapes.bin",
+    "stations": "stations.json",
+    "trips": "{serviceDay}/{HH}.bin",
+    "tripHours": { "2026-12-09": [5, 6, 7, 25] }
+  }
+}
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `layer` | `"transit"` | |
+| `build` | string | Must equal the directory's build id |
+| `sources[]` | as §2.2 | |
+| `calendar` | `{YYYY-MM-DD: dayType}` | Day type of every service day (at least every `transit.serviceDays`). Also used by the ambient movers (§5.4) |
+| `transit.serviceDays` | string[] | Baked service days, ascending |
+| `transit.routes` / `shapes` / `stations` | string | Paths |
+| `transit.trips` | string | Template; `{serviceDay}` = `YYYY-MM-DD`, `{HH}` = zero-padded service-day hour (`00`…, may be `≥ 24`) |
+| `transit.tripHours` | `{serviceDay: int[]}` | Ascending service-day hours that have a trips file. A missing hour has no active trip; don't fetch it |
+
+The client merges both manifests into one view (`mergeManifests`, `web/src/data/formats/manifest.ts`):
+the world keys, plus `calendar` and `transit` from the transit layer, plus the union of `sources`.
+
+### 2.5 Schema 1 (legacy, until the first layered build is live)
+
+M1 builds use `{"schema":1,"build":"…","manifest":"v{build}/manifest.json"}` and one combined
+`assets/v{build}/manifest.json` that holds the world keys (no `layer`) plus `calendar` and `transit`,
+with transit paths relative to the same directory. Readers accept it: the combined manifest is read as
+both layers, from the same directory. This support goes once a schema-2 build is live and the last
+schema-1 build is pruned.
 
 ## 3. Tiles — `tiles/{tile}/lod{k}.glb`, `ground.glb`
 
@@ -183,6 +254,9 @@ glTF 2.0 binary (`.glb`). The pipeline writes plain glTF and runs
 - **Extensions**: `extensionsUsed` ⊆ {`EXT_meshopt_compression`, `KHR_mesh_quantization`}; both, when
   present, are also in `extensionsRequired`. No other extension. No textures, images, samplers, cameras,
   skins, animations or morph targets.
+- **Kinds and files**: `lod0`, `lod1` (`tiles/{tile}/`), `ground` (`tiles/{tile}/`), `lod2`
+  (`supertiles/{id}/lod2.glb`, §2.2) and `landmark` (`landmarks/{id}.glb`, §2.3). Every kind follows
+  the rules below. `landmark` GLBs alone are in local space (origin = base centre), not world space.
 - **Scene**: `scene = 0`, one scene whose root nodes each carry one mesh. Node name = mesh name =
   material name = the **group** below. At most one node per group per file.
 - **Mesh**: exactly one primitive, `mode` 4 (triangles), indexed (`UNSIGNED_SHORT` or `UNSIGNED_INT`).
@@ -202,13 +276,20 @@ glTF 2.0 binary (`.glb`). The pipeline writes plain glTF and runs
   | Group | In | Notes |
   |---|---|---|
   | `buildings` | `lod*.glb` | Walls + roofs, colours from the era/roof palette (M1-PLAN §4) |
-  | `ground` | `ground.glb` | Paper, streets, parks, quays: colour per vertex |
-  | `water` | `ground.glb` | The Seine; the client applies a ripple shader |
+  | `landmarks` | `lod*.glb`, `landmark` | Optional. `Édifice remarquable` buildings and hero models, same attributes as `buildings`. Kept apart so the client can floodlight them at night and LOD1/LOD2 never merge them into blocks |
+  | `ground` | `ground.glb`, `lod2` | Paper, streets, parks, quays: colour per vertex. In `lod2`: one flat mesh |
+  | `water` | `ground.glb`, `lod2` | The Seine; the client applies a ripple shader |
   | `trees` | `ground.glb` | Low-poly lollipop trees |
 
+- **Groups per kind**: `lod0`/`lod1` ⊆ {`buildings`, `landmarks`}; `lod2` ⊆ {`buildings`,
+  `landmarks`, `ground`, `water`}; `ground` ⊆ {`ground`, `water`, `trees`}; `landmark` = {`landmarks`}.
 - **Extras**: `asset.extras = {"petitParis": {"schema": 1, "tile": "1301_13722", "kind": "lod0" | "lod1" | "ground"}}`.
+  For `lod2`, `tile` is the supertile id; for `landmark`, the key is `landmark` (the landmark id)
+  instead of `tile`.
 - **LOD**: `lod0` full roofs and bevels; `lod1` flat extrusions merged per block (≈ 1/8 of the
-  triangles). Budgets per tile: `lod0` ≤ 60 000 triangles and ≤ 400 kB encoded, `lod1` ≤ 8 000 triangles.
+  triangles); `lod2` blocks merged and simplified over a supertile, landmarks keep their LOD1 shape.
+  Budgets: `lod0` ≤ 60 000 triangles and ≤ 400 kB encoded per tile, `lod1` ≤ 8 000 triangles per
+  tile, `lod2` ≤ 60 000 triangles and ≤ 400 kB encoded per supertile.
 
 ## 4. Transit
 
@@ -223,7 +304,7 @@ glTF 2.0 binary (`.glb`). The pipeline writes plain glTF and runs
 | `routes[]` | object | Index = route index used by shapes, trips and stations |
 | `.id` | string | GTFS `route_id` |
 | `.short` / `.long` | string | `route_short_name` / `route_long_name` (may be `""`) |
-| `.mode` | `"metro"` \| `"rer"` | From `route_type` 1 / 2 |
+| `.mode` | `"metro"` \| `"rer"` \| `"tram"` | From `route_type` 1 / 2 / 0 |
 | `.color` / `.textColor` | string | `#rrggbb`, lowercase |
 
 ### 4.2 `transit/stations.json`
@@ -238,6 +319,7 @@ glTF 2.0 binary (`.glb`). The pipeline writes plain glTF and runs
 | `.id` / `.name` | string | GTFS `stop_id` / `stop_name` of the parent station |
 | `.x` / `.y` | number | World metres (0.01 m) |
 | `.routes` | int[] | Ascending route indices served |
+| `.modes` | string[], optional | Modes of `.routes`, unique, in the order `metro, rer, tram` (marker style). Absent in M1 builds: derive it from `.routes` |
 
 ### 4.3 `transit/shapes.bin` — magic `PPSH`
 
@@ -258,7 +340,8 @@ Sections, in order:
 | `dist` | `f32` | `V` | Cumulative distance along the shape (3D polyline length), `0` at each shape's first vertex, non-decreasing |
 | `ids` | string table | `S` strings | GTFS `shape_id` |
 
-Each shape has ≥ 2 vertices. Underground = `z < 0`.
+Each shape has ≥ 2 vertices. Underground = `z < 0`. Tram shapes are surface only (`z = 0`
+throughout).
 
 ### 4.4 `transit/{serviceDay}/{HH}.bin` — magic `PPTR`
 
@@ -451,7 +534,8 @@ Any of these may be `null` if Open-Meteo returns `null`; extra keys are kept and
 
 - A breaking change to a format bumps its `schema` (JSON) or version (binary header) and lands with
   updated writers, readers, fixtures and this file in one PR.
-- Readers support exactly one version per format in M1; a mismatch is a hard error.
+- Readers support exactly one version per format; a mismatch is a hard error. The one exception is
+  the schema-1 → 2 move of `current.json` and the manifests (§2.5).
 
 ## 8. Vélib' placement (baked)
 
@@ -461,8 +545,8 @@ Where each Vélib' dock pad stands: on the sidewalk, parallel to the street, ins
 point (often in the parking lane or mid-street). Baked by `petit-paris bake --only velib` from the GBFS
 `station_information` snapshot taken at ingest, the OSM roads and the building footprints.
 
-The file is at the **fixed path `velib/placement.bin`** under `assets/v{build}/` and is **not listed in
-the manifest**. It is optional: a build without it (or a 404) is valid, and the client falls back to the
+The file is at the **fixed path `velib/placement.bin`** in the world build (`assets/world/v{build}/`)
+and is **not listed in the manifest**. It is optional: a build without it (or a 404) is valid, and the client falls back to the
 raw point for every station.
 
 Header (12 bytes): magic, version, flags, then
@@ -491,3 +575,31 @@ Rules:
 - Client fallback (normative for the client): for a station missing from the table, keep the raw GBFS
   point as the centre and set `yaw` to the bearing of the nearest street segment of the client's street
   graph, or `0` if none lies within 40 m.
+
+## 9. Search index
+
+### 9.1 `search/index.json`
+
+Baked with the world layer; the manifest's `search` names it. About 10 000 entries, ≤ 300 kB brotli.
+Addresses are not in it: the client asks the Géoplateforme geocoder for those.
+
+```json
+{"schema":1,"entries":[{"name":"Châtelet","kind":"station","x":-180.25,"y":245.5,"ref":"IDFM:71264"},{"name":"Rue de Rivoli","kind":"street","x":-1520.5,"y":410.25,"width":3050}]}
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `entries[]` | object | No order, no uniqueness: two streets may share a name |
+| `.name` | string | Display name, as in the source. Its `fold` is never empty |
+| `.kind` | `station` \| `velib` \| `landmark` \| `street` | Metro/RER/tram parent station, Vélib' station, landmark, street |
+| `.x`, `.y` | number | World point to fly to (0.01 m). Street: the point of the street nearest its middle |
+| `.width` | number > 0, optional | View width (m) that frames the result (a street's length). Absent: the client's default |
+| `.ref` | string | `station`: `id` in `transit/stations.json` (ids are stable across builds, so a weekly world index matches a daily transit build). `velib`: GBFS `station_id`. `landmark`: the landmark `id` (§2.3) or, for an OSM-parts landmark, the Apur footprint id. Absent for `street` |
+
+### 9.2 Fold (normative for both sides)
+
+Keys are not stored: the client folds `name` once on load, and folds the query the same way.
+`fold(s)` = lowercase → replace `œ`→`oe`, `æ`→`ae`, `ß`→`ss` → Unicode NFKD → drop combining marks
+→ replace every run of characters outside `[a-z0-9]` with one space → trim. Examples
+(`fixtures/expected.json` → `search/fold` has more): `Sacré-Cœur` → `sacre coeur`,
+`Saint-Germain-l'Auxerrois` → `saint germain l auxerrois`, `  Rue  d’Aboukir ` → `rue d aboukir`.

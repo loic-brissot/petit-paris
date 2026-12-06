@@ -2,7 +2,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { localToEpoch, sds } from "../core/time";
-import { parseManifest, readShapes, readTrips } from "../data/formats";
+import {
+  mergeManifests,
+  parseTransitManifest,
+  parseWorldManifest,
+  readShapes,
+  readTrips,
+} from "../data/formats";
 import { allocate, countOf, views } from "./layout";
 import { Sim } from "./sim";
 import { shapePointAt, TransitSource, tripStateAt } from "./transit";
@@ -79,8 +85,16 @@ describe("shapePointAt", () => {
 });
 
 describe("TransitSource", () => {
-  const manifest = parseManifest(json("manifest.json"));
-  const build = { root: "fx/", liveRoot: "fx/", manifest };
+  const manifest = mergeManifests(
+    parseWorldManifest(json("manifest.json")),
+    parseTransitManifest(json("transit/manifest.json")),
+  );
+  const build = {
+    root: "fx/",
+    transitRoot: "fx/transit/",
+    liveRoot: "fx/",
+    manifest,
+  };
   const load = (u: string) => Promise.resolve(bin(u.replace(/^fx\//, "")));
 
   async function frameAt(epochS: number) {

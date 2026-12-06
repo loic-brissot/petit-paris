@@ -31,7 +31,7 @@ import type { Build } from "../data/source";
 import { fetchBin, fetchJson } from "../data/source";
 import type { Variant } from "./movers";
 
-export const TRAIN_LENGTH = { metro: 75, rer: 140 } as const;
+export const TRAIN_LENGTH = { metro: 75, rer: 140, tram: 45 } as const;
 
 /** Underground runs of a shape (z < 0), as three.js points 1.6 m above the track. */
 function undergroundRuns(sh: Shapes, k: number): Vector3[][] {
@@ -82,9 +82,9 @@ export class TransitLayer {
   async load(build: Build): Promise<void> {
     const t = build.manifest.transit;
     const [routes, shapes, stations] = await Promise.all([
-      fetchJson(build.root + t.routes).then(parseRoutes),
-      fetchBin(build.root + t.shapes).then(readShapes),
-      fetchJson(build.root + t.stations).then(parseStations),
+      fetchJson(build.transitRoot + t.routes).then(parseRoutes),
+      fetchBin(build.transitRoot + t.shapes).then(readShapes),
+      fetchJson(build.transitRoot + t.stations).then(parseStations),
     ]);
     this.routes = routes;
     this.stations = stations;

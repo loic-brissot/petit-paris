@@ -23,10 +23,11 @@ def dumps(obj: Any) -> bytes:
     ).encode()
 
 
-def loads(data: bytes | str) -> dict[str, Any]:
+def loads(data: bytes | str, schemas: tuple[int, ...] = (SCHEMA,)) -> dict[str, Any]:
+    """Parse a top-level object and check its `schema` is one of `schemas`."""
     obj = json.loads(data)
     o = obj_(obj, "$")
-    if o.get("schema") != SCHEMA:
+    if o.get("schema") not in schemas:
         raise FormatError(f"$.schema: unsupported {o.get('schema')!r}")
     return o
 

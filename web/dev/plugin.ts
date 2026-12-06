@@ -71,16 +71,20 @@ export function dataPlugin(): Plugin {
           if (path === "assets/current.json") {
             return send(
               JSON.stringify({
-                schema: 1,
-                build: s.build,
-                manifest: `v${s.build}/manifest.json`,
+                schema: 2,
+                world: s.build,
+                transit: s.build,
               }) + "\n",
               TYPES[".json"]!,
             );
           }
-          const prefix = `assets/v${s.build}/`;
-          if (path.startsWith(prefix)) {
-            const f = s.files.get(path.slice(prefix.length));
+          // World files are at the top of the synth build, transit files under `transit/`.
+          for (const [prefix, dir] of [
+            [`assets/world/v${s.build}/`, ""],
+            [`assets/transit/v${s.build}/`, "transit/"],
+          ] as const) {
+            if (!path.startsWith(prefix)) continue;
+            const f = s.files.get(dir + path.slice(prefix.length));
             if (f !== undefined) return send(f, typeOf(path));
           }
           if (path === "live/velib/stations.json")

@@ -2,7 +2,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { localToEpoch } from "../core/time";
-import { parseManifest } from "../data/formats";
+import {
+  mergeManifests,
+  parseTransitManifest,
+  parseWorldManifest,
+} from "../data/formats";
 import { mulberry32 } from "../rng";
 import {
   AmbientModel,
@@ -27,10 +31,18 @@ const fetchBin = async (url: string) => {
     b.byteOffset + b.byteLength,
   ) as ArrayBuffer;
 };
-const manifest = parseManifest(
-  await fetchJson(new URL("manifest.json", F).href),
+const manifest = mergeManifests(
+  parseWorldManifest(await fetchJson(new URL("manifest.json", F).href)),
+  parseTransitManifest(
+    await fetchJson(new URL("transit/manifest.json", F).href),
+  ),
 );
-const build = { root: F.href, liveRoot: F.href, manifest };
+const build = {
+  root: F.href,
+  transitRoot: new URL("transit/", F).href,
+  liveRoot: F.href,
+  manifest,
+};
 
 describe("detExp", () => {
   it("matches Math.exp to 1e-12 relative", () => {

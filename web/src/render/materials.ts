@@ -163,6 +163,8 @@ function trees(): MeshLambertMaterial {
 const cache = new Map<TileGroup, Material>();
 const makers: Record<TileGroup, () => Material> = {
   buildings,
+  // Hero landmarks look like buildings until C13 floodlights them at night.
+  landmarks: buildings,
   ground,
   water,
   trees,

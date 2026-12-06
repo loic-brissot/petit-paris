@@ -2,7 +2,7 @@
 
 import { type BinInput, BinReader, FormatError } from "./binary";
 
-/** Fixed path, relative to `assets/v{build}/`. Optional: not listed in the manifest. */
+/** Fixed path, relative to the world build. Optional: not listed in the manifest. */
 export const VELIB_PLACEMENT_PATH = "velib/placement.bin";
 
 /** `velib/placement.bin`. Row k is station `ids[k]` (GBFS `station_id`). */

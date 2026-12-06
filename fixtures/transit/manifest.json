@@ -1,0 +1,1 @@
+{"schema":2,"layer":"transit","build":"2026-12-08T05-00Z-9f8e7d6","sources":[{"id":"idfm-gtfs","fetched":"2026-12-08","licence":"ODbL-1.0"}],"calendar":{"2026-12-08":"weekday"},"transit":{"serviceDays":["2026-12-08"],"routes":"routes.json","shapes":"shapes.bin","stations":"stations.json","trips":"{serviceDay}/{HH}.bin","tripHours":{"2026-12-08":[8,25]}}}

@@ -53,16 +53,20 @@ without breaking the €10/month budget.
 
 ## 4. Data contracts (PR A2, first)
 
-Changes to `docs/formats.md`, with fixtures and Python + TS readers:
+Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
 
-1. `assets/current.json` → `{schema: 2, world: "w{build}", transit: "t{build}", paused?: true}`, and
-   one manifest per layer. The client reads `world/` and `transit/` from different prefixes.
-2. `supertiles/{I}_{J}/lod2.glb` (I = ⌊i/4⌋, J = ⌊j/4⌋) with a list in the manifest, and the
-   `WATER_Z` constant (from M1.1 F1, if it hasn't landed yet).
-3. Transit: route `mode` gains `tram`, with no tunnel sections. `stations.json` carries the mode.
-4. `search/index.json`: `[{name, kind, x, y, width?}]`, accent-folded keys, about 300 kB brotli.
-5. `landmarks/{id}.glb` + manifest entries (footprint id, transform), from M1.1 F7.
-6. Vélib' `placement.bin` (from M1.1 F6), baked city-wide.
+1. `assets/current.json` → `{schema: 2, world: "{build}", transit: "{build}", paused?: true}`
+   (§2.1). Manifests at `assets/world/v{build}/manifest.json` and
+   `assets/transit/v{build}/manifest.json`; each layer's paths are relative to its own directory.
+   Readers still accept schema 1 (one combined build) until the first layered build is live (§2.5).
+2. World manifest (§2.2): `supertiles` (`supertiles/{I}_{J}/lod2.glb`, I = ⌊i/4⌋, J = ⌊j/4⌋),
+   `landmarks`, `search`, `area.bounds`, and `waterZ` (already from M1.1 F1). GLB kinds `lod2` and
+   `landmark`, and an optional `landmarks` group in every building GLB (§3).
+3. Transit: route `mode` gains `tram`, with no tunnel sections. `stations.json` carries `modes`.
+4. `search/index.json`: `[{name, kind, x, y, width?, ref?}]` (§9). Keys are not stored: both sides
+   share a normative `fold` (accents, ligatures, punctuation), so the file stays small.
+5. `landmarks/{id}.glb` + manifest entries (footprint id, transform) (§2.3), for M1.1 F7 tier 2.
+6. Vélib' `placement.bin` (from M1.1 F6): unchanged, in the world layer, baked city-wide.
 
 ## 5. Pipeline
 

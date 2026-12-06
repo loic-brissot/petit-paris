@@ -1122,21 +1122,15 @@ export function synthBuild(
     calendar[d] =
       dow === 0 ? "sunday_holiday" : dow === 6 ? "saturday" : "weekday";
   }
+  const sources = [{ id: "synthetic-dev-data", fetched, licence: "MIT" }];
+  // Two layers (docs/formats.md §2): world files at the top, transit files under `transit/`.
   const manifest = {
-    schema: 1,
+    schema: 2,
+    layer: "world",
     build,
     area: { name: "synth", tiles },
-    sources: [{ id: "synthetic-dev-data", fetched, licence: "MIT" }],
-    calendar,
+    sources,
     tiles: tileEntries,
-    transit: {
-      serviceDays: days,
-      routes: "transit/routes.json",
-      shapes: "transit/shapes.bin",
-      stations: "transit/stations.json",
-      trips: "transit/{serviceDay}/{HH}.bin",
-      tripHours: tr.tripHours,
-    },
     movers: {
       modes: ["car", "bike", "walk"],
       routes: "movers/{mode}/{tile}.bin",
@@ -1144,6 +1138,22 @@ export function synthBuild(
       peds: "peds/{tile}.bin",
     },
   };
+  const transitManifest = {
+    schema: 2,
+    layer: "transit",
+    build,
+    sources,
+    calendar,
+    transit: {
+      serviceDays: days,
+      routes: "routes.json",
+      shapes: "shapes.bin",
+      stations: "stations.json",
+      trips: "{serviceDay}/{HH}.bin",
+      tripHours: tr.tripHours,
+    },
+  };
+  files.set("transit/manifest.json", JSON.stringify(transitManifest) + "\n");
   files.set("manifest.json", JSON.stringify(manifest) + "\n");
   // Vélib' stations: at street intersections, slice + margin.
   const r = mulberry32(hashSeed("velib"));

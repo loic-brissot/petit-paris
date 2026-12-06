@@ -40,6 +40,7 @@ export class SimHost {
       type: "init",
       build: {
         root: new URL(build.root, location.href).href,
+        transitRoot: new URL(build.transitRoot, location.href).href,
         liveRoot: new URL(build.liveRoot, location.href).href,
         liveFallback: build.liveFallback
           ? new URL(build.liveFallback, location.href).href
