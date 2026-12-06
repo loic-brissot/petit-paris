@@ -14,7 +14,9 @@ import {
   type Tier,
 } from "./render/quality";
 import { tileMaterial } from "./render/materials";
+import { Movers } from "./render/movers";
 import { World } from "./render/world";
+import { SimHost } from "./sim/host";
 import { PerfOverlay } from "./ui/perf";
 
 const lang =
@@ -56,6 +58,24 @@ async function boot(): Promise<void> {
     width: Math.min(3000, Math.max(size.x, size.z) * 0.9),
   });
   world.onFrame.add(() => tiles.update(world.rig.camera));
+
+  // Movers: the worker computes every transform for the sim time; we copy them into instances.
+  const sim = new SimHost(build, config.debug);
+  const movers = new Movers();
+  world.scene.add(movers.group);
+  sim.onFrame = (v) => movers.copy(v);
+  world.onFrame.add(() => {
+    const r = world.rig;
+    movers.setWidth(r.width);
+    sim.request({
+      t: clock.now() / 1000,
+      cx: r.target.x,
+      cz: r.target.z,
+      width: r.width,
+      pedRadius: r.width < 600 ? world.settings.pedRadius : 0,
+    });
+  });
+  Object.assign(window, { petitParis: { world, clock, tiles, sim, movers } });
   status.textContent = build.demo ? t(lang, "demoData") : "";
   status.hidden = !build.demo;
 
@@ -69,6 +89,10 @@ async function boot(): Promise<void> {
         return {
           tiles: `${s.loaded} files, ${s.pending} pending`,
           "tile MB": (s.bytes / 1e6).toFixed(2),
+          instances: Object.entries(movers.counts())
+            .map(([k, n]) => `${k} ${n}`)
+            .join(" "),
+          worker: `${sim.shared ? "SAB" : "transfer"}`,
           "sim time": new Date(clock.now()).toISOString().slice(11, 19) + "Z",
         };
       },
