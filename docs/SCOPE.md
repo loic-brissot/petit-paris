@@ -24,6 +24,10 @@ on open data.
 | Stack | Three.js + TypeScript (Vite) frontend · Python data pipeline · OpenTofu/Terraform |
 | Repo | Public OSS (code MIT, data ODbL attribution). You + Claude |
 | Domain | None yet. Start on the CloudFront URL |
+| Density | On screen, per tile and hour: cars : bikes (private + Vélib') : pedestrians = **1 : 2 : 10** (decided 2026-12-06) |
+| Landmarks | Monuments keep their real height and silhouette (OSM `building:part` + a few hand-made hero models), never flattened or averaged |
+| Car access | Cars only on roads open to them: no cycleways, busways, destination-only roads in transit, or through traffic in the Paris Centre ZTL |
+| Keyboard | Physical keys (`KeyboardEvent.code`): WASD on QWERTY = ZQSD on AZERTY. A QWERTY/AZERTY toggle sets only the help labels |
 | Milestone 1 | Vertical slice: Châtelet / Île de la Cité (~1er/4e), end to end, deployed. Tram moves to M2 |
 
 ## 2. Core architectural idea
@@ -58,7 +62,7 @@ on open data.
 | Layer | Source | Notes / to verify |
 |---|---|---|
 | Building footprints + era/roof type | Apur "emprise bâtie" (ODbL) | Drives colour + roof style (Haussmann mansard vs modern flat) |
-| Building heights | IGN BD TOPO (Licence Ouverte 2.0) | ~93% coverage; fallback = Apur floors × 3 m |
+| Building heights | Apur `h_med` (median), else IGN BD TOPO (Licence Ouverte 2.0), else 12 m | `h_med` flattens monuments: landmarks use `h_max` and OSM `building:part` heights (M1.1) |
 | Streets, water, parks, rail | OpenStreetMap (ODbL) via pyrosm/osmnx | Also `tunnel=*`/`layer=*` to split underground vs surface track |
 | Metro/RER/Tram timetable | IDFM GTFS ([details](#verified-2026-12-06)) | ✅ Shapes are on 99.99% of trips and follow real track curves. ODbL (IDFM offer data), see licence note |
 | Underground depth | none open | Stylised constant depth per line + ramps at portals |
@@ -138,8 +142,9 @@ pure-function determinism. Deterministic traffic-light cycles plus lane offsets 
   across 18 km.
 - **Tiling**: fixed 500 m grid (~700 tiles over Paris's bbox). Per tile: merged building GLB
   (Meshopt-compressed, 2–3 LODs, far LOD = merged city blocks), street/rail lines, route-library chunk.
-- **Mobile budget (targets)**: < 15 MB to first frame, ≤ ~1–2 M triangles visible, < 150 draw calls,
-  vehicle caps by device tier, pedestrians only at close zoom. Tilt-shift and outlines as cheap post-FX
+- **Mobile budget** (medium tier, iPhone 12 / Pixel 6a; source of truth `web/src/render/budget.ts`):
+  first frame ≤ 4 s on 4G, ≤ 15 MB, ≤ 400 k triangles visible, ≤ 120 draw calls, instance caps per
+  mover class, full-detail pedestrians only near the camera. Tilt-shift and outlines as cheap post-FX
   with a quality toggle.
 - **Time**: global sim clock (live / scrub / ×N). Scrubbing loads hour chunks of trip timelines and
   the Vélib ring buffer.
@@ -206,9 +211,11 @@ petit-paris/
 
 - **M0, Foundations** ✅ (2026-12-06): repo, CI, Terraform bootstrap + IAM, CloudFront hello-world, pipeline
   skeleton, coordinate/tile conventions.
-- **M1, Vertical slice** ([implementation plan](M1-PLAN.md)) (~1er/4e: Châtelet, Île de la Cité, Seine): stylised buildings, Seine,
+- **M1, Vertical slice** ✅ (2026-12-06, PRs #10–#30; measurements in `web/PERF.md`) ([implementation plan](M1-PLAN.md)) (~1er/4e: Châtelet, Île de la Cité, Seine): stylised buildings, Seine,
   streets, metro/RER x-ray, Vélib' live, cars/bikes/pedestrians, time scrub, inspect/follow,
   day/night + weather, FR/EN, deployed.
+- **M1.1, Feedback pass** ([plan](M1.1-PLAN.md)): density ratio, car access + ZTL, water colour,
+  mover meshes, Vélib' placement, landmark shapes, AZERTY. Lands before M2.
 - **M2, All of Paris (public launch)**: all tiles, all metro/RER, tram (T2, T3a, T3b), city-wide sims, search/fly-to,
   mobile perf pass, attribution.
 - **M3, v1.x Real-time**: PRIM delay corrections + disruption ticker.
@@ -227,3 +234,21 @@ petit-paris/
 4. ~~PRIM account.~~ Done. Key goes into SSM once M0's infra exists (§6).
 5. ~~Licensing.~~ **Decided:** MIT code, source licences + attribution for data (§3). Confirm the
    timetable's "Licence Mobilité" label with IDFM before M2.
+6. **Before writing the M2 plan** (decide then, not now):
+   - Real-device results from `web/PERF.md`. They set how much of M2's perf work is needed.
+   - Pipeline scale: about 700 tiles plus all metro/RER/tram trips. Check the run time and disk
+     against GitHub Actions limits (6 h a job, ~14 GB disk). Can the bake shard by tile?
+   - Search: the local index (stations, monuments) is decided. Is the BAN/Géoplateforme address
+     geocoder in M2, or later?
+   - Landmark list for all of Paris (Eiffel Tower, Sacré-Cœur, Invalides, Panthéon, Arc de Triomphe,
+     Montparnasse, …). M1.1 sets the method.
+   - Licence Mobilité confirmation (item 5).
+
+## 11. How a milestone runs
+
+1. Write `docs/M<n>-PLAN.md`: decisions, data contracts, PR list, definition of done.
+2. Land one **contracts PR** first: formats.md, fixtures, and Python + TS readers.
+3. Run the remaining PRs as parallel sessions, one session per set of files and never two writers on
+   one file. Each session works quietly and reports only at the end.
+4. Verify on the deployed site: PRs merged, `current.json` build, feed freshness, `terraform plan`
+   with no drift (after `bash lambdas/build.sh`), and a browser check with `?perf`.
