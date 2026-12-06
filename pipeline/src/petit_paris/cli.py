@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from datetime import date
 
 from .areas import AREAS, get_area
 
@@ -18,6 +19,7 @@ def main(argv: list[str] | None = None) -> None:
     bk.add_argument("--area", default="m1-slice", choices=sorted(AREAS))
     bk.add_argument("--build", help="build id (default: now + git sha)")
     bk.add_argument("--only", nargs="*", help="stages (default: all)")
+    bk.add_argument("--day", type=date.fromisoformat, help="first service day (default: today)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     area = get_area(args.area)
@@ -28,7 +30,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "bake":
         from . import bake
 
-        bake.run(area, build=args.build, only=args.only)
+        bake.run(area, build=args.build, only=args.only, day=args.day)
 
 
 if __name__ == "__main__":

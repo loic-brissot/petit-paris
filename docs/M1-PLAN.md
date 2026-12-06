@@ -116,6 +116,9 @@ trips file. `assets/current.json` is `{ "schema": 1, "build", "manifest": "v{bui
   **since GTFS service-day noon − 12 h** (the GTFS definition, DST-safe; values can exceed 86 400, and `HH`
   can be ≥ 24). The client loads the current hour ± 1, including yesterday's service day past midnight.
 - `transit/stations.json`: parent stations in the bake bbox with world position and the route indices they serve.
+- Trips are clipped to their stops inside the bake bbox plus one stop on each side (shapes are cut to match),
+  so trains enter and leave between real stations. GTFS has no `shape_dist_traveled`: stops are projected
+  monotonically on the shape (median 6 m from the platform). Yesterday is baked too, for the hours past midnight.
 
 ### 5.4 Ambient movers (cars, bikes, pedestrians)
 
@@ -164,7 +167,7 @@ CLI: `uv run petit-paris {ingest,bake,publish} --area m1-slice [--day YYYY-MM-DD
    (Paris counters for cars/bikes; ridership × profiles for walk).
 4. **publish**: `aws s3 sync out/v{build} assets/v{build}`, then write `assets/current.json` last.
 
-Runs in GitHub Actions (`pipeline.yml`): daily at 05:00 Europe/Paris + manual dispatch. It bakes today + 7 service
+Runs in GitHub Actions (`pipeline.yml`): daily at 05:00 Europe/Paris + manual dispatch. It bakes yesterday, today + 7 service
 days, caches raw downloads, and assumes `petit-paris-ci-publish-assets` (OIDC, main only, write `assets/*`).
 Tests (pytest, pre-commit): geometry unit tests, format golden fixtures, the shape/OSM alignment check on a
 committed mini-extract, and calibration converging on a toy graph.
