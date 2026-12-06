@@ -9,7 +9,14 @@ import {
   parseWeather,
   readMoverRoutes,
 } from "./data/formats";
-import { type Build, fetchBin, fetchJson, loadBuild } from "./data/source";
+import {
+  type Build,
+  fetchBin,
+  fetchJson,
+  isPaused,
+  loadBuild,
+  PausedError,
+} from "./data/source";
 import { tileBox, TileStreamer } from "./data/tiles";
 import { t } from "./i18n";
 import {
@@ -34,6 +41,7 @@ import { World } from "./render/world";
 import { SimHost } from "./sim/host";
 import { PerfOverlay, transferredBytes } from "./ui/perf";
 import { initialLang, UI } from "./ui/ui";
+import { showPoster } from "./ui/poster";
 import { ViewHash } from "./ui/viewhash";
 
 const lang = initialLang();
@@ -407,6 +415,11 @@ function velibAge(fetched: unknown): string {
 
 world.start();
 boot().catch((e) => {
+  if (e instanceof PausedError) {
+    console.info("[data] paused: showing the poster");
+    showPoster(lang, () => isPaused(config.data));
+    return;
+  }
   console.error(e);
   status.hidden = false;
   status.textContent = t(lang, "loadError");

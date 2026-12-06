@@ -111,6 +111,14 @@ async function resolveBuild(src: DataSource): Promise<Build> {
   };
 }
 
+/** Whether the source's pointer says paused now (for the poster's re-check). */
+export async function isPaused(src: DataSource): Promise<boolean> {
+  if (src.layout === "flat") return false;
+  return parseCurrent(
+    await fetchJson(`${src.root}assets/current.json`, "no-cache"),
+  ).paused;
+}
+
 /** The current build of a source, or of its fallback when none is published yet. */
 export async function loadBuild(src: DataSource): Promise<Build> {
   try {

@@ -5,6 +5,7 @@
 //   bundled demo build (the golden fixtures) while no pipeline build is published.
 // - `fixtures`: the golden fixtures (`fixtures/`, flat layout, no build directory).
 // - `synth` (default in dev): a synthetic 30-tile build served by the dev server (web/dev/synth).
+// - `synth-paused` (dev): a pointer that says paused, to see the "back soon" poster.
 // - `cdn`: the production CDN, proxied by the dev server under `/cdn/` (same origin, so COEP holds).
 // - any URL ending in `/`: a CDN-shaped root (`{url}assets/current.json`, `{url}live/…`).
 // `VITE_DATA` sets the default.
@@ -42,6 +43,9 @@ function source(name: string): DataSource {
       return { name, root: `${BASE}fixtures/`, layout: "flat" };
     case "synth":
       return { name, root: `${BASE}synth/`, layout: "cdn" };
+    case "synth-paused":
+      // Dev only: the kill switch fired (the poster).
+      return { name, root: `${BASE}synth-paused/`, layout: "cdn" };
     case "cdn":
       return { name, root: `${BASE}cdn/`, layout: "cdn" };
     default:

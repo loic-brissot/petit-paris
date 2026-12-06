@@ -487,3 +487,29 @@ body {
   font-size: 0.8rem;
   opacity: 0.65;
 }
+
+/* Paused poster */
+.poster {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  background: var(--sky);
+  z-index: 60;
+}
+.poster h2 {
+  margin: 0;
+  font-size: clamp(1.4rem, 5vw, 2.2rem);
+}
+.poster p {
+  margin: 0 auto;
+  max-width: 34em;
+  line-height: 1.45;
+}
+.poster .small {
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
