@@ -69,7 +69,8 @@ All baked outputs go to `s3://…/assets/v{build}/`, which is immutable. `assets
 Binary files are little-endian; positions are float32 **world metres** (Lambert-93 minus `CITY_ORIGIN`, see
 `geo.py` / `geo.ts`). Every format has: a Python writer in `pipeline/src/petit_paris/formats/`, a TS reader
 in `web/src/data/formats/`, and a small golden fixture in `fixtures/` that **both** test suites read, so the
-pre-commit hooks catch any drift between writer and reader.
+pre-commit hooks catch any drift between writer and reader. The byte-level spec is
+[formats.md](formats.md), which is normative; this section is the summary.
 
 ### 5.1 Manifest — `assets/v{build}/manifest.json`
 
@@ -80,59 +81,71 @@ pre-commit hooks catch any drift between writer and reader.
   "area": { "name": "m1-slice", "tiles": ["1301_13722", "…"] },
   "sources": [{ "id": "apur-emprise-batie", "fetched": "2026-12-08", "licence": "ODbL-1.0" }],
   "tiles": { "1301_13722": { "buildings": ["lod0.glb", "lod1.glb"], "ground": "ground.glb", "bytes": 412345 } },
-  "transit": { "serviceDays": ["2026-12-08", "…"], "routes": "transit/routes.json", "shapes": "transit/shapes.bin" },
-  "movers": { "routes": "movers/{mode}/{tile}.bin", "demand": "movers/demand.json", "peds": "peds/{tile}.bin" }
+  "calendar": { "2026-12-08": "weekday" },
+  "transit": { "serviceDays": ["2026-12-08", "…"], "routes": "transit/routes.json", "shapes": "transit/shapes.bin",
+               "stations": "transit/stations.json", "trips": "transit/{serviceDay}/{HH}.bin",
+               "tripHours": { "2026-12-08": [5, 6, "…", 25] } },
+  "movers": { "modes": ["car", "bike", "walk"], "routes": "movers/{mode}/{tile}.bin", "demand": "movers/demand.json",
+              "peds": "peds/{tile}.bin" }
 }
 ```
 
+`calendar` gives each service day's day type (holidays included). `tripHours` lists the hours that have a
+trips file. `assets/current.json` is `{ "schema": 1, "build", "manifest": "v{build}/manifest.json" }`.
+
 ### 5.2 Tiles — `tiles/{tile}/lod0.glb`, `lod1.glb`, `ground.glb`
 
-- glTF 2.0 binary, one merged mesh per material group, `EXT_meshopt_compression` + `KHR_mesh_quantization`
-  (gltfpack). Vertex colours carry the palette, so materials stay shared and draw calls minimal.
+- glTF 2.0 binary, one merged mesh per material group (`buildings`, `ground`, `water`, `trees`),
+  `EXT_meshopt_compression` + `KHR_mesh_quantization` (gltfpack). Vertex colours (`COLOR_0` RGBA8, linear;
+  alpha = per-building seed) carry the palette, so materials stay shared and draw calls minimal.
 - `lod0`: full roofs and bevels. `lod1`: flat extrusions merged per city block, simplified footprints
   (≈ 1/8 of the triangles). Client switches by camera distance.
 - Budgets per tile: lod0 ≤ 60 k triangles, ≤ 400 kB transferred. lod1 ≤ 8 k triangles.
 
 ### 5.3 Transit
 
-- `transit/routes.json`: `[{ "id", "short", "long", "mode": "metro|rer", "color", "textColor" }]`.
+- `transit/routes.json`: `{ "schema": 1, "routes": [{ "id", "short", "long", "mode": "metro|rer", "color", "textColor" }] }`.
 - `transit/shapes.bin`: for each shape, vertices `(x, y, z)` with `z` the depth (0 surface, negative
   underground), and cumulative distance per vertex. Underground detection: a shape segment counts as tunnel if it
   lies within 15 m of an OSM `railway=subway|rail` way with `tunnel=yes`. Depth is a per-mode constant
   (metro −12 m, RER −25 m) with 80 m ramps at portals. A pipeline test checks that the median GTFS-shape ↔ OSM
   distance is < 10 m per line and flags outliers.
 - `transit/{serviceDay}/{HH}.bin`: trips **active** during hour `HH` (a trip can appear in two
-  files). Per trip: route index, shape index, direction, headsign index, then stop arrays
-  `(distAlongShape f32, arr i32, dep i32)` in seconds **since GTFS service-day noon − 12 h** (the GTFS
-  definition, DST-safe; values can exceed 86 400). The client loads the current hour ± 1.
-- `transit/stations.json`: parent stations in the bake bbox with world position and the lines they serve.
+  files, with the same `tripKey`: the client deduplicates). Per trip: trip key, route index, shape index,
+  direction, headsign index, then stop arrays `(distAlongShape f32, arr i32, dep i32, station u16)` in seconds
+  **since GTFS service-day noon − 12 h** (the GTFS definition, DST-safe; values can exceed 86 400, and `HH`
+  can be ≥ 24). The client loads the current hour ± 1, including yesterday's service day past midnight.
+- `transit/stations.json`: parent stations in the bake bbox with world position and the route indices they serve.
 
 ### 5.4 Ambient movers (cars, bikes, pedestrians)
 
 - **Route library** `movers/{car|bike|walk}/{tile}.bin`: routes whose origin is in `{tile}`. Per route: polyline
-  (world x, y), cumulative distance, a base speed (m/s), and 4 speed factors (night, AM peak, midday, PM peak).
-- **Demand** `movers/demand.json`: for each mode, day type (`weekday|saturday|sunday_holiday`) and hour,
-  departures per hour per route (float). The pipeline fits these so edge loads match the counter profiles
-  (§6, P5).
-- **Pedestrian spawns** `peds/{tile}.bin`: points (station entrances and POIs) with an hourly weight per day
-  type. Walk routes start at these points.
+  (world x, y), cumulative distance, a base speed (m/s), 4 speed factors (night, AM peak, midday, PM peak),
+  a pick weight, and for walk routes the index of their start point in `peds/{tile}.bin`.
+- **Demand** `movers/demand.json`: for car and bike, each day type (`weekday|saturday|sunday_holiday`), tile and
+  local hour, departures per hour from the tile (float), plus the hour → speed-period map. The pipeline fits
+  tile rates and route weights so edge loads match the counter profiles (§6, P5).
+- **Pedestrian spawns** `peds/{tile}.bin`: points (station entrances and POIs) with departures per hour per
+  day type. Walk routes start at these points; walk demand lives here, not in `demand.json`.
 - **Client generation (deterministic)**: for each 5-minute slot `s`, mode `m`, tile `k`: the RNG is seeded
-  with `hashSeed("{serviceDay}:{m}:{k}:{s}")`. The departure count is Poisson(rate × 5 min). Each departure picks a
-  route (weighted) and a start offset within the slot. Position at time `t` is the route sampled at
+  with `hashSeed("{serviceDay}:{m}:{k}:{s}")`. The departure count is Poisson(rate × 5 min) (car/bike: the
+  tile rate; walk: each spawn point's rate). Each departure picks a route (by weight; walk: among the routes
+  starting at that point) and a start offset within the slot. Position at time `t` is the route sampled at
   `(t − t0) × speed`. No agent interaction (SCOPE §4). Same inputs → same city for every visitor.
 
 ### 5.5 Live feeds (written by Lambdas, CloudFront TTL 30 s)
 
-- `live/velib/stations.json` (refreshed hourly): ordered station list `[id, code, name, x, y, capacity]`.
-- `live/velib/latest.json`: `{ "t": epoch_s, "fetched": epoch_s, "s": [[mech, ebike, docks], …] }` in
+- `live/velib/stations.json` (refreshed hourly): `{ "schema", "fetched", "stations": [[id, code, name, x, y, capacity], …] }`.
+  The order is append-only (stations that leave the feed stay with capacity 0), so indices never change meaning.
+- `live/velib/latest.json`: `{ "schema", "t": epoch_s, "fetched": epoch_s, "s": [[mech, ebike, docks] | null, …] }` in
   `stations.json` order.
-- `live/velib/history/{YYYY-MM-DD}/{HH}.json`: events `[[t, stationIdx, dMech, dEbike], …]` (from
-  snapshot diffs). Rewritten each minute for the current hour. Expired after 3 days (lifecycle rule).
+- `live/velib/history/{YYYY-MM-DD}/{HH}.json` (UTC date and hour): `{ "schema", "fetched", "e": [[t, stationIdx, dMech, dEbike], …] }`
+  (from snapshot diffs). Rewritten each minute for the current hour. Expired after 3 days (lifecycle rule).
 - **Ride inference (client, deterministic)**: a departure (negative delta) is paired with the earliest
   later arrival (positive delta, same bike type) whose distance/time ratio fits 8–25 km/h, using greedy
   matching in event order. Unpaired departures (e.g. "now") head to a destination drawn by a gravity
   model seeded by the event, and are re-paired when the arrival shows up. Rides follow the `bike` route graph.
-- `live/weather/latest.json`: the Open-Meteo `current` block plus `fetched`.
+- `live/weather/latest.json`: the Open-Meteo `current` block (requested with `timeformat=unixtime`) plus `fetched`.
 - Every live file carries `fetched`. The client shows "data N min old" past 5 min and falls back to
   schedule/ambient only.
 
