@@ -12,6 +12,19 @@ the near-LOD distance and a ✓/✗ per budget.
 | Draw calls           | ≤ 120                                                            | Shared materials per group, instanced movers / stations / lights; same governor                 |
 | Instances            | cars 1 500, bikes 800, Vélib' 600, pedestrians 2 500, trains all | Worker layer caps (`sim/layout.ts`), nearest tiles first                                        |
 
+## Measured on the real build (`2026-12-06T06-43Z-7a92f37`, medium tier, desktop)
+
+Deployed site: first frame 1.58 s (tiles ready 1.17 s), 1.87 MB transferred for the initial view, worker SAB.
+
+| View                | Draw calls | Triangles | Instances (07:48, Sunday)                |
+| ------------------- | ---------- | --------- | ---------------------------------------- |
+| Overview            | 93         | 131 k     | 94 trains, 505 cars, 38 bikes, 46 Vélib' |
+| Mid, width 1 200 m  | 73         | 290 k     |                                          |
+| Street, width 300 m | 37         | 209 k     | + 86 pedestrians                         |
+
+Before the overview fix the overview drew 470 k triangles / 122 calls (trees 211 k in 30 calls, street-light
+discs 129 k): trees now hide beyond 1.25 × the near-LOD distance and lamps are point sprites.
+
 ## Measured (dev server, synthetic 30-tile slice, medium tier, desktop)
 
 | View                    | Draw calls | Triangles | Instances        |

@@ -6,15 +6,12 @@ import {
   AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
-  CircleGeometry,
   Color,
   type Fog,
-  InstancedMesh,
   LineSegments,
-  Matrix4,
-  MeshBasicMaterial,
   Points,
   ShaderMaterial,
+  Vector2,
   Vector3,
 } from "three";
 import { localParts } from "../core/time";
@@ -96,18 +93,17 @@ export class Sky {
   altitude = 0;
   night = 0;
   private c = new Color();
+  private tmpV2 = new Vector2();
   private c2 = new Color();
   private rain: LineSegments;
   private snow: Points;
-  private lamps: InstancedMesh | null = null;
-  private lampMat = new MeshBasicMaterial({
-    color: NIGHT.street,
-    vertexColors: true,
-    transparent: true,
-    opacity: 0,
-    blending: AdditiveBlending,
-    depthWrite: false,
-  });
+  private lamps: Points | null = null;
+  private lampUniforms = {
+    uColor: { value: new Color(NIGHT.street) },
+    uOpacity: { value: 0 },
+    /** Pixels per metre at unit depth: drawing-buffer height × proj[1][1] / 2. */
+    uPxPerM: { value: 500 },
+  };
   private uniforms = {
     uTime: shared.uTime,
     uCenter: { value: new Vector3() },
@@ -173,25 +169,43 @@ export class Sky {
     world.scene.add(this.rain, this.snow);
   }
 
-  /** Street-light pools at the given world (x, y) points. */
+  /**
+   * Street-light pools at the given world (x, y) points: one soft point sprite each (no triangles,
+   * one draw call), sized in metres so they shrink with distance.
+   */
   setLamps(points: Float32Array): void {
     if (this.lamps) {
       this.world.scene.remove(this.lamps);
-      this.lamps.dispose();
+      this.lamps.geometry.dispose();
     }
     const n = points.length / 2;
-    // Soft pool: bright centre fading to black at the rim (additive, so black = nothing).
-    const disc = new CircleGeometry(5, 14).rotateX(-Math.PI / 2);
-    const vc = new Float32Array(disc.getAttribute("position").count * 3);
-    vc.fill(0);
-    vc.set([1, 1, 1], 0);
-    disc.setAttribute("color", new BufferAttribute(vc, 3));
-    this.lamps = new InstancedMesh(disc, this.lampMat, n);
-    const m = new Matrix4();
-    for (let k = 0; k < n; k++) {
-      m.makeTranslation(points[2 * k]!, 0.15, -points[2 * k + 1]!);
-      this.lamps.setMatrixAt(k, m);
-    }
+    const pos = new Float32Array(n * 3);
+    for (let k = 0; k < n; k++)
+      pos.set([points[2 * k]!, 0.3, -points[2 * k + 1]!], 3 * k);
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(pos, 3));
+    const mat = new ShaderMaterial({
+      uniforms: this.lampUniforms,
+      vertexShader: /* glsl */ `
+        uniform float uPxPerM;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(10.0 * uPxPerM / -mv.z, 1.5, 64.0);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        void main() {
+          float r = length(gl_PointCoord - 0.5) * 2.0;
+          float a = pow(max(0.0, 1.0 - r), 2.0);
+          gl_FragColor = vec4(uColor * a * uOpacity, 1.0);
+        }`,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+    });
+    this.lamps = new Points(g, mat);
     this.lamps.name = "streetlights";
     this.lamps.renderOrder = 2;
     this.lamps.visible = false;
@@ -258,7 +272,12 @@ export class Sky {
     world.hemi.groundColor.set("#2e3150").lerp(this.c2.set("#b9b3c4"), dayK);
     // Street lights.
     if (this.lamps) {
-      this.lampMat.opacity = 0.7 * this.night;
+      this.lampUniforms.uOpacity.value = 0.75 * this.night;
+      const r = this.world.renderer;
+      this.lampUniforms.uPxPerM.value =
+        (r.getDrawingBufferSize(this.tmpV2).y *
+          this.world.rig.camera.projectionMatrix.elements[5]!) /
+        2;
       this.lamps.visible = this.night > 0.02;
     }
     // Rain / snow around the view target.

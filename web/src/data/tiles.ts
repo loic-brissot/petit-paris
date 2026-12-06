@@ -8,6 +8,7 @@ import {
   Matrix4,
   type Material,
   type Mesh,
+  type Object3D,
   Vector3,
 } from "three";
 import { TILE_SIZE, CITY_ORIGIN, tileFromId } from "../geo";
@@ -33,6 +34,8 @@ interface TileState {
   pending: Set<TileKind>;
   failed: Set<TileKind>;
   want: number; // desired LOD index, -1 = none yet
+  /** Tree meshes of the ground file, hidden beyond `treeRange()` (tiny at that distance). */
+  trees: Object3D[];
 }
 
 export interface TileStats {
@@ -44,6 +47,8 @@ export interface TileStats {
 }
 
 const MAX_CONCURRENT = 4;
+/** Trees show up to this multiple of the near-LOD distance. */
+const TREE_RANGE = 1.25;
 const HYSTERESIS = 1.15;
 
 /** World (x east, y north) bounds of a tile in three.js space (x, z = −y). */
@@ -96,6 +101,7 @@ export class TileStreamer {
         pending: new Set(),
         failed: new Set(),
         want: -1,
+        trees: [],
       };
     });
     this.stats.tiles = this.tiles.length;
@@ -134,6 +140,9 @@ export class TileStreamer {
     }[] = [];
     for (const t of this.tiles) {
       const d = t.box.distanceToPoint(camera.position);
+      // Trees: one draw call per tile and dense; past the near-LOD range they are sub-pixel.
+      const treesOn = d < this.lodNear * TREE_RANGE;
+      for (const m of t.trees) m.visible = treesOn;
       const visible = this.frustum.intersectsBox(t.box);
       // Desired LOD with hysteresis around the switch distance.
       if (t.lods.length > 0) {
@@ -203,6 +212,7 @@ export class TileStreamer {
         mesh.matrixAutoUpdate = false;
         mesh.updateMatrix();
         mesh.castShadow = name === "buildings" || name === "trees";
+        if (name === "trees") t.trees.push(mesh);
         mesh.receiveShadow = true;
         const idx = mesh.geometry.index;
         this.stats.triangles +=
