@@ -1,7 +1,9 @@
 // Info panel: about, graphics quality, language, and every data source with its licence.
 
-import { type Lang, SOURCES, t } from "../i18n";
+import type { Source } from "../data/formats";
+import { type Lang, t } from "../i18n";
 import type { QualityChoice } from "../render/quality";
+import { credits } from "./attribution";
 import { h } from "./dom";
 import {
   CAMERA_KEYS,
@@ -25,6 +27,8 @@ export class InfoPanel {
   constructor(
     private lang: Lang,
     private quality: QualityChoice,
+    /** The build's `sources` (both layers). */
+    private readonly sources: Source[] = [],
   ) {
     this.el = h("dialog", { class: "panel" });
     this.el.addEventListener("click", (e) => {
@@ -155,13 +159,24 @@ export class InfoPanel {
       );
     }
     const list = h("ul", { class: "sources" });
-    for (const s of SOURCES) {
+    for (const c of credits(this.sources, L)) {
+      const when = c.fetched ? ` · ${t(L, "fetched", { d: c.fetched })}` : "";
       list.append(
         h(
           "li",
           {},
-          h("a", { href: s.url, target: "_blank", rel: "noopener" }, s.name),
-          h("span", {}, ` — ${s.data[L]} · ${s.licence}`),
+          c.url
+            ? h(
+                "a",
+                { href: c.url, target: "_blank", rel: "noopener" },
+                c.credit,
+              )
+            : c.credit,
+          h(
+            "span",
+            {},
+            ` — ${c.data.join(", ")} · ${c.licences.join(" / ")}${when}`,
+          ),
         ),
       );
     }
@@ -181,6 +196,8 @@ export class InfoPanel {
       h(
         "p",
         { class: "small" },
+        t(L, "odbl"),
+        " ",
         t(L, "codeLicence"),
         " ",
         h(

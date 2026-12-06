@@ -59,7 +59,7 @@ const strings = {
     km: "{n} km",
     aboutTitle: "Petit Paris",
     about:
-      "Une maquette de Paris animée par les données ouvertes : métros et RER selon les horaires, Vélib' d'après les stations en direct, et un trafic ambiant simulé. Personne n'est suivi : chaque voiture, vélo et piéton est tiré au hasard, le même pour tout le monde. Seules les recherches d'adresses quittent le site : elles sont envoyées au géocodeur de l'IGN (Géoplateforme).",
+      "Une maquette de Paris animée par les données ouvertes : métros, RER et trams selon les horaires, Vélib' d'après les stations en direct, et un trafic ambiant simulé. Personne n'est suivi : chaque voiture, vélo et piéton est tiré au hasard, le même pour tout le monde. Seules les recherches d'adresses quittent le site : elles sont envoyées au géocodeur de l'IGN (Géoplateforme).",
     sourcesTitle: "Données",
     codeLicence: "Code sous licence MIT.",
     kbTitle: "Clavier",
@@ -85,6 +85,12 @@ const strings = {
     k_address: "Adresse",
     stop: "Station",
     f_lines: "Lignes",
+    fetched: "données du {d}",
+    odbl: "Les fichiers dérivés de sources ODbL sont publiés sous ODbL 1.0.",
+    pausedTitle: "Petit Paris fait une pause",
+    paused:
+      "Trop de visiteurs d'un coup : la maquette se repose pour rester gratuite. Revenez bientôt !",
+    pausedRetry: "La page se rechargera d'elle-même dès le retour de la ville.",
   },
   en: {
     tagline: "Paris in miniature, (almost) live.",
@@ -145,7 +151,7 @@ const strings = {
     km: "{n} km",
     aboutTitle: "Petit Paris",
     about:
-      "A model of Paris animated by open data: metro and RER trains from the timetables, Vélib' bikes from the live stations, and simulated ambient traffic. Nobody is tracked: every car, bike and pedestrian is drawn at random, the same for everyone. Only address searches leave the site: they go to IGN's geocoder (Géoplateforme).",
+      "A model of Paris animated by open data: metro, RER and tram from the timetables, Vélib' bikes from the live stations, and simulated ambient traffic. Nobody is tracked: every car, bike and pedestrian is drawn at random, the same for everyone. Only address searches leave the site: they go to IGN's geocoder (Géoplateforme).",
     sourcesTitle: "Data",
     codeLicence: "Code under the MIT licence.",
     kbTitle: "Keyboard",
@@ -171,6 +177,12 @@ const strings = {
     k_address: "Address",
     stop: "Station",
     f_lines: "Lines",
+    fetched: "data from {d}",
+    odbl: "Files derived from ODbL sources are published under the ODbL 1.0.",
+    pausedTitle: "Petit Paris is taking a break",
+    paused:
+      "Too many visitors at once: the model is resting so it can stay free. Back soon!",
+    pausedRetry: "This page will reload by itself as soon as the city is back.",
   },
 } as const;
 
@@ -198,57 +210,3 @@ export const t = (
 };
 
 export const hasKey = (k: string): k is Key => k in strings.fr;
-
-/** Data sources shown in the credits panel (DATA_LICENSE.md). */
-export const SOURCES: {
-  name: string;
-  data: Record<Lang, string>;
-  licence: string;
-  url: string;
-}[] = [
-  {
-    name: "© OpenStreetMap contributors",
-    data: { fr: "Rues, eau, parcs, rail", en: "Streets, water, parks, rail" },
-    licence: "ODbL 1.0",
-    url: "https://www.openstreetmap.org/copyright",
-  },
-  {
-    name: "© Apur",
-    data: {
-      fr: "Emprises, époques et toitures des bâtiments",
-      en: "Building footprints, era, roof type",
-    },
-    licence: "ODbL 1.0",
-    url: "https://opendata.apur.org/",
-  },
-  {
-    name: "© IGN BD TOPO",
-    data: { fr: "Hauteurs des bâtiments", en: "Building heights" },
-    licence: "Licence Ouverte 2.0",
-    url: "https://geoservices.ign.fr/bdtopo",
-  },
-  {
-    name: "© Île-de-France Mobilités",
-    data: {
-      fr: "Horaires (GTFS), profils de validation, référentiel arrêts et lignes",
-      en: "Timetables (GTFS), validation profiles, stops and lines reference",
-    },
-    licence: "ODbL 1.0 / Licence Ouverte 2.0",
-    url: "https://data.iledefrance-mobilites.fr/",
-  },
-  {
-    name: "© Ville de Paris",
-    data: {
-      fr: "Disponibilité Vélib' (GBFS), comptages routiers et vélo",
-      en: "Vélib' availability (GBFS), road and bike counters",
-    },
-    licence: "ODbL 1.0",
-    url: "https://opendata.paris.fr/",
-  },
-  {
-    name: "Weather data by Open-Meteo.com",
-    data: { fr: "Météo", en: "Weather" },
-    licence: "CC BY 4.0",
-    url: "https://open-meteo.com/",
-  },
-];

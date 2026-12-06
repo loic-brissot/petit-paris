@@ -73,7 +73,7 @@ export class UI {
     const { world, clock } = d;
     this.timebar = new TimeBar(clock, lang);
     this.card = new InspectCard(lang);
-    this.panel = new InfoPanel(lang, d.quality);
+    this.panel = new InfoPanel(lang, d.quality, d.build.manifest.sources);
     this.search = new SearchBox(lang);
     document.body.append(
       this.timebar.el,

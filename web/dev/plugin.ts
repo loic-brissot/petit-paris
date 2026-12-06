@@ -69,6 +69,8 @@ export function dataPlugin(): Plugin {
           res.statusCode = 404;
           return res.end();
         }
+        if (url === "/synth-paused/assets/current.json")
+          return send('{"schema":2,"paused":true}\n', TYPES[".json"]!);
         if (url.startsWith("/synth/")) {
           const s = getSynth();
           const now = Math.floor(Date.now() / 1000);
