@@ -202,8 +202,9 @@ email. Packaging: `uv` builds a zip per function. Unit tests with recorded respo
 
 - **Bootstrap (admin apply)**: widen `petit-paris` for `lambda:*` on `function:petit-paris-*`,
   `scheduler:*` on `schedule/*/petit-paris-*`, `logs:*` on `/aws/lambda/petit-paris-*`, `cloudwatch` alarms
-  `petit-paris-*`, `sns` topic `petit-paris-*`. Extend the boundary with `s3:GetObject` on `live/*` (already
-  covered) and nothing else.
+  `petit-paris-*`, `sns` topic `petit-paris-*`. The boundary already covers the
+  Lambdas' S3 and log writes; it gains only `lambda:InvokeFunction` on `function:petit-paris-*`, for the
+  EventBridge Scheduler roles.
 - **Prod**: feeds (above), `petit-paris-ci-publish-assets` role (write `assets/*`), CloudFront unchanged.
 - **Verify in P6**: whether CloudFront compresses `model/gltf-binary` and `application/octet-stream`. If not, the
   pipeline uploads `.bin` pre-compressed (`Content-Encoding: br`). GLB stays meshopt-compressed.
