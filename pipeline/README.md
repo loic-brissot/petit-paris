@@ -6,12 +6,15 @@ Python data pipeline (uv). Ingests open data, bakes tiles and timelines into `ou
 ```bash
 uv sync
 uv run pytest
-uv run petit-paris ingest --area m1-slice            # download (HTTP-cached) + normalize
-uv run petit-paris ingest --area m1-slice --only osm # one source
-uv run petit-paris bake --area m1-slice              # → out/v{build}/
-uv run petit-paris bake --only buildings             # one stage
-uv run petit-paris publish --dry-run                 # latest out/v{build}: plan + compress only
-uv run petit-paris publish --bucket NAME             # → s3://NAME/assets/v{build}/ + assets/current.json
+uv run petit-paris ingest --area paris                  # download (HTTP-cached) + normalize
+uv run petit-paris ingest --area paris --layer transit  # only what the transit layer reads
+uv run petit-paris ingest --area m1-slice --only osm    # one source
+uv run petit-paris bake --area paris                    # → out/world/v{build}/ + out/transit/v{build}/
+uv run petit-paris bake --area paris --layer world      # one layer
+uv run petit-paris bake --only buildings                # one stage
+uv run petit-paris publish --layer world --dry-run      # latest out/world/v{build}: plan + compress
+uv run petit-paris publish --layer world --bucket NAME  # → s3://NAME/assets/world/v{build}/ + pointer
+uv run petit-paris world-digest                         # change signal of the world's sources
 ```
 
 System tools: [`osmium-tool`](https://osmcode.org/osmium-tool/) (`brew install osmium-tool`,
@@ -22,18 +25,20 @@ System tools: [`osmium-tool`](https://osmcode.org/osmium-tool/) (`brew install o
 |---|---|
 | `data/raw/` | Downloads, each with a `.meta.json` (URL, ETag, fetch date, SHA-256). Shared by all areas |
 | `data/work/{area}/` | Normalized (Geo)Parquet, Lambert-93, plus `sources.json` (fetch dates for the manifest) |
-| `out/v{build}/` | Baked build, uploaded as is to `assets/v{build}/` |
+| `out/{world,transit}/v{build}/` | Baked layers, uploaded as is to `assets/{layer}/v{build}/` |
 
 `PETIT_PARIS_DATA` and `PETIT_PARIS_OUT` override `data/` and `out/`. Neither is ever committed.
 
-Areas are defined in `src/petit_paris/areas.py` (`m1-slice`: the 30 tiles of M1; `dev-tile`: one
-tile for quick runs). Conventions (CRS, world origin, tile grid) live in `src/petit_paris/geo.py`.
+Areas are defined in `src/petit_paris/areas.py` (`paris`: the 490 tiles that intersect the commune
+polygon, both Bois included, vendored from IGN ADMIN EXPRESS in `src/petit_paris/data/paris.geojson`;
+`m1-slice`: the 30 tiles of M1; `dev-tile`: one tile for quick runs). Conventions (CRS, world origin, tile grid) live in `src/petit_paris/geo.py`.
 
 ## Sources (`src/petit_paris/ingest/sources.py`)
 
 | id | What | Normalized to |
 |---|---|---|
-| `apur-emprise-batie` | Apur building footprints, heights, period, roofs (ArcGIS REST, area tiles) | `buildings.parquet` |
+| `apur-emprise-batie` | Apur building footprints, heights, period, roofs (ArcGIS REST, area tiles, keyset-paged by `OBJECTID` so a rerun resumes from cached pages) | `buildings.parquet` |
+| `ign-admin-express` | IGN ADMIN EXPRESS commune 75056 (WFS): checks the vendored `paris` outline | (warning if it drifted) |
 | `ign-bdtopo` | IGN BD TOPO heights, used where Apur has none (WFS) | (into `buildings`) |
 | `osm` | Geofabrik Île-de-France PBF → `osmium extract -b` bake bbox | `osm_{roads,rail,water,green,plazas,trees,pois}.parquet` |
 | `idfm-gtfs` | IDFM GTFS, metro + RER A–E trips with a stop in the bake bbox | `gtfs_*.parquet` |
@@ -51,9 +56,16 @@ tile for quick runs). Conventions (CRS, world origin, tile grid) live in `src/pe
 | `transit` | `transit/routes.json`, `stations.json`, `shapes.bin`, `{serviceDay}/{HH}.bin` | Service days `--day − 1 … + 7`. Trips clipped to the bake-bbox stops ± 1; stops projected monotonically on the shapes; tunnels = within 15 m of an OSM `tunnel=yes` track (metro −12 m, RER −25 m, 80 m ramps). Logs the shape ↔ OSM median per line (warns ≥ 10 m) |
 | `movers` | `movers/{car,bike,walk}/{tile}.bin`, `movers/demand.json`, `peds/{tile}.bin` | OSM drive/bike/walk graphs (igraph). Car/bike route libraries from each tile, flows fitted to the road/bike counters (IPF-style), scaled to ~1 200 cars / 600 bikes on screen at peak. Pedestrians spawn at station entrances (ridership × hourly profile) and POIs |
 
-`bake` ends with `manifest.json`, built from what is in `out/v{build}/` (fails if a promised file is
-missing). `publish` uploads every file with `Cache-Control: public, max-age=31536000, immutable`
-(`.bin`/`.glb` brotli-compressed with `Content-Encoding: br`, since CloudFront only compresses the JSON),
-the manifest after every file it lists, then `assets/current.json` (`max-age=30`), and deletes all but
-the newest `--keep 7` builds. `.github/workflows/pipeline.yml` runs ingest → bake → publish daily at
-05:00 Paris (and on dispatch) with the `petit-paris-ci-publish-assets` role; the raw downloads are cached.
+Stages write to two layers (docs/formats.md §1.6): `transit` writes `out/transit/v{build}/`, every
+other stage `out/world/v{build}/`. `bake` ends with each layer's `manifest.json`, built from what is
+in the layer's directory (fails if a promised file is missing). `publish --layer L` uploads every
+file of the layer with `Cache-Control: public, max-age=31536000, immutable` (`.bin`/`.glb`
+brotli-compressed with `Content-Encoding: br`, since CloudFront only compresses the JSON), the
+manifest after every file it lists, then points `assets/current.json` (`max-age=30`) at it with a
+conditional read-modify-write that keeps the other layer's build (`current.live.json` while the
+site is paused). Each layer keeps its newest `--keep 7` builds, never one a pointer names; legacy
+`assets/v{build}/` builds go once no pointer names them.
+
+`.github/workflows/world.yml` bakes the world weekly, on dispatch, and when `world-digest` changes
+(checked daily); `.github/workflows/transit.yml` bakes transit daily at 05:00 Paris. Both publish
+with the `petit-paris-ci-publish-assets` role and cache the raw downloads.

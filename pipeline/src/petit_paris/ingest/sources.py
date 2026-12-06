@@ -38,38 +38,85 @@ APUR_FIELDS = (
 APUR_PAGE = 2000  # server max is 3000
 
 
-def _apur_url(bbox: tuple[float, float, float, float], offset: int) -> str:
-    q = {
-        "where": "1=1",
-        "geometry": ",".join(f"{v:.0f}" for v in bbox),
-        "geometryType": "esriGeometryEnvelope",
-        "inSR": "2154",
-        "spatialRel": "esriSpatialRelIntersects",
-        "outFields": APUR_FIELDS,
-        "outSR": "2154",
-        "orderByFields": "OBJECTID",
-        "resultOffset": str(offset),
-        "resultRecordCount": str(APUR_PAGE),
-        "f": "geojson",
-    }
-    return f"{APUR_URL}?{urllib.parse.urlencode(q)}"
+def _apur_query(**params: str) -> str:
+    return f"{APUR_URL}?{urllib.parse.urlencode(params)}"
+
+
+def _apur_url(bbox: tuple[float, float, float, float], after: int) -> str:
+    """One page: the footprints with `OBJECTID > after` in `bbox`, in OBJECTID order. Keyset
+    paging (not `resultOffset`), so a page's URL depends only on the page before it: an interrupted
+    run resumes from the cached pages, and a footprint added mid-run shifts nothing."""
+    return _apur_query(
+        where=f"OBJECTID>{after}",
+        geometry=",".join(f"{v:.0f}" for v in bbox),
+        geometryType="esriGeometryEnvelope",
+        inSR="2154",
+        spatialRel="esriSpatialRelIntersects",
+        outFields=APUR_FIELDS,
+        outSR="2154",
+        orderByFields="OBJECTID",
+        resultRecordCount=str(APUR_PAGE),
+        f="geojson",
+    )
 
 
 def download_apur(area: Area) -> list[Fetched]:
-    """Buildings intersecting the area tiles (only area tiles get buildings)."""
+    """Buildings intersecting the area tiles (only area tiles get buildings), 2 000 per page."""
     out: list[Fetched] = []
     bbox = area.bounds_l93
-    for page in range(1000):
+    after = 0
+    for page in range(10_000):
         path = paths.RAW / "apur" / area.name / f"page-{page:03d}.geojson"
-        f = fetch(_apur_url(bbox, page * APUR_PAGE), path, max_age=7 * DAY)
+        f = fetch(_apur_url(bbox, after), path, max_age=7 * DAY)
         out.append(f)
-        n = len(json.loads(path.read_bytes())["features"])
-        if n < APUR_PAGE:
+        feats = json.loads(path.read_bytes())["features"]
+        if len(feats) < APUR_PAGE:
             break
+        after = max(int(ft["properties"]["OBJECTID"]) for ft in feats)
     # Drop pages left over from a previous, larger result.
     for stale in sorted((paths.RAW / "apur" / area.name).glob("page-*.geojson"))[len(out) :]:
         stale.unlink()
     return out
+
+
+def apur_signature() -> dict:
+    """Cheap change signal for the whole dataset: count, max OBJECTID, last edit (one request)."""
+    stats = [
+        {"statisticType": t, "onStatisticField": f, "outStatisticFieldName": n}
+        for t, f, n in (
+            ("count", "OBJECTID", "n"),
+            ("max", "OBJECTID", "o"),
+            ("max", "last_edited_date", "m"),
+        )
+    ]
+    url = _apur_query(where="1=1", outStatistics=json.dumps(stats), f="json")
+    f = fetch(url, paths.RAW / "apur" / "signature.json", max_age=0)
+    return json.loads(f.path.read_bytes())["features"][0]["attributes"]
+
+
+# --- IGN ADMIN EXPRESS (area outline) ------------------------------------------------------------
+
+ADMIN_EXPRESS_TYPENAME = "ADMINEXPRESS-COG.LATEST:commune"
+PARIS_INSEE = "75056"
+
+
+def admin_express_url(insee: str = PARIS_INSEE) -> str:
+    q = {
+        "SERVICE": "WFS",
+        "VERSION": "2.0.0",
+        "REQUEST": "GetFeature",
+        "TYPENAMES": ADMIN_EXPRESS_TYPENAME,
+        "SRSNAME": "EPSG:2154",
+        "OUTPUTFORMAT": "application/json",
+        "CQL_FILTER": f"code_insee='{insee}'",
+    }
+    return f"https://data.geopf.fr/wfs/ows?{urllib.parse.urlencode(q)}"
+
+
+def download_admin_express(area: Area) -> list[Fetched]:
+    """The Paris commune polygon (the `paris` area outline; vendored, so this only checks it)."""
+    path = paths.RAW / "admin-express" / f"commune-{PARIS_INSEE}.geojson"
+    return [fetch(admin_express_url(), path, max_age=DAY)]
 
 
 # --- IGN BD TOPO (height fallback) ---------------------------------------------------------------
@@ -224,6 +271,9 @@ def download_velib_stations(area: Area) -> list[Fetched]:
 SOURCES: list[Source] = [
     Source("apur-emprise-batie", "ODbL-1.0", "Apur, emprise bâtie", download_apur),
     Source("ign-bdtopo", "etalab-2.0", "IGN BD TOPO, bâtiments", download_bdtopo),
+    Source(
+        "ign-admin-express", "etalab-2.0", "IGN ADMIN EXPRESS, communes", download_admin_express
+    ),
     Source("osm", "ODbL-1.0", "OpenStreetMap (Geofabrik)", download_osm),
     Source("idfm-gtfs", "ODbL-1.0", "IDFM, GTFS", download_gtfs),
     Source("idfm-acces", "etalab-2.0", "IDFM, accès", download_idfm_acces),
@@ -235,3 +285,21 @@ SOURCES: list[Source] = [
     Source("velib-gbfs", "ODbL-1.0", "Vélib' Métropole, GBFS stations", download_velib_stations),
 ]
 SOURCES_BY_ID = {s.id: s for s in SOURCES}
+# What each build layer reads (formats.md §1.6). The world layer uses every source: pedestrians
+# spawn at GTFS stations and the search index lists them.
+LAYER_SOURCES = {
+    "world": tuple(s.id for s in SOURCES),
+    "transit": ("idfm-gtfs", "osm"),
+}
+# Sources whose change triggers a world rebake between the weekly ones (`world.yml`). OSM changes
+# every day and the weekly bake picks it up; the movers' counters are rolling 8-week windows.
+WORLD_TRIGGER_SOURCES = ("apur-emprise-batie", "ign-admin-express")
+
+
+def world_digest() -> str:
+    """SHA-256 over the cheap change signals of `WORLD_TRIGGER_SOURCES`."""
+    import hashlib
+
+    admin = download_admin_express(None)[0]  # type: ignore[arg-type]
+    sig = {"apur-emprise-batie": apur_signature(), "ign-admin-express": admin.sha256}
+    return hashlib.sha256(json.dumps(sig, sort_keys=True).encode()).hexdigest()

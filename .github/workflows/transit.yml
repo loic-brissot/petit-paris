@@ -1,8 +1,9 @@
-name: Pipeline
+name: Transit
 
-# Ingest open data, bake the m1-slice build and publish it to assets/ (docs/M1-PLAN.md §6).
-# Daily at 05:00 Europe/Paris: GitHub cron is UTC, so both 03:00 and 04:00 UTC are scheduled and the
-# one that is 05:00 in Paris (CEST or CET) runs.
+# The transit layer (docs/formats.md §1.6): ingest the GTFS (and OSM rail, for tunnels), bake
+# assets/transit/v{build}/ for all of Paris and point assets/current.json at it, keeping the world
+# build. Daily at 05:00 Europe/Paris: GitHub cron is UTC, so both 03:00 and 04:00 UTC are
+# scheduled and the one that is 05:00 in Paris (CEST or CET) runs.
 
 on:
   schedule:
@@ -19,8 +20,12 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pipeline
+  group: transit
   cancel-in-progress: false
+
+env:
+  AREA: paris
+  SITE: https://d3euf3c9j7yuof.cloudfront.net
 
 jobs:
   bake:
@@ -47,10 +52,6 @@ jobs:
         name: System tools
         run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
       - if: steps.gate.outputs.run == 'true'
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - if: steps.gate.outputs.run == 'true'
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
@@ -60,18 +61,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: pipeline/data/raw
-          key: pipeline-raw-${{ github.run_id }}
-          restore-keys: pipeline-raw-
+          key: transit-raw-${{ github.run_id }}
+          restore-keys: transit-raw-
       - if: steps.gate.outputs.run == 'true'
         run: uv sync --frozen
       - if: steps.gate.outputs.run == 'true'
         name: Ingest
-        run: uv run petit-paris ingest --area m1-slice
+        run: uv run petit-paris ingest --area "$AREA" --layer transit
       - if: steps.gate.outputs.run == 'true'
         name: Bake
         env:
           DAY: ${{ inputs.day }}
-        run: uv run petit-paris bake --area m1-slice ${DAY:+--day "$DAY"}
+        run: uv run petit-paris bake --area "$AREA" --layer transit ${DAY:+--day "$DAY"}
       - if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -81,14 +82,7 @@ jobs:
         name: Publish
         env:
           PETIT_PARIS_BUCKET: ${{ secrets.WEB_BUCKET }}
-        run: uv run petit-paris publish --area m1-slice
+        run: uv run petit-paris publish --layer transit
       - if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
         name: Check the CDN serves the build
-        run: |
-          build=$(ls -d out/v* | sed 's|out/v||' | sort | tail -1)
-          for k in $(seq 1 10); do
-            live=$(curl -sf https://d3euf3c9j7yuof.cloudfront.net/assets/current.json | jq -r .build || true)
-            [ "$live" = "$build" ] && { echo "live: $live"; exit 0; }
-            sleep 10
-          done
-          echo "::error::current.json serves '$live', expected '$build'"; exit 1
+        run: bash ../.github/scripts/check-live.sh transit "$(ls out/transit | sed 's|^v||' | sort | tail -1)"

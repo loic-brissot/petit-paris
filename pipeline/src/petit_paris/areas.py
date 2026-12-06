@@ -1,21 +1,33 @@
-"""Bake areas (M1-PLAN §2). An area is a set of tiles that get buildings, ground and movers, plus a
-bake bbox (the tiles + a margin) from which transit, graphs and routes are baked."""
+"""Bake areas (M1-PLAN §2, M2-PLAN §2). An area is a set of tiles that get buildings, ground and
+movers, plus a bake bbox (the area + a margin) from which transit, graphs and routes are baked.
+
+`paris` is the commune polygon from IGN ADMIN EXPRESS (Etalab 2.0, Bois de Boulogne and de Vincennes
+included), vendored in `data/paris.geojson` (Lambert-93, 0.01 m): its tiles are the 500 m cells that
+intersect it. Ingest re-fetches the commune (`ign-admin-express`) and warns if it drifted."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import math
+from dataclasses import dataclass, field
 from functools import cache
+from pathlib import Path
 
 import shapely
+from shapely.geometry import shape
 
-from .geo import TILE_SIZE, Tile, l93_to_wgs84, wgs84_to_l93
+from .geo import CITY_ORIGIN, TILE_SIZE, Tile, l93_to_wgs84, wgs84_to_l93
+
+PARIS_GEOJSON = Path(__file__).with_name("data") / "paris.geojson"
 
 
 @dataclass(frozen=True)
 class Area:
     name: str
     tiles: tuple[Tile, ...]
-    margin: float  # metres around the tiles for the bake bbox
+    margin: float  # metres around the area for the bake bbox
+    # The area's outline (Lambert-93), when it is not just its tiles.
+    outline: shapely.Geometry | None = field(default=None, compare=False, repr=False)
 
     @property
     def tile_ids(self) -> list[str]:
@@ -29,8 +41,24 @@ class Area:
         return i0 * TILE_SIZE, j0 * TILE_SIZE, (i1 + 1) * TILE_SIZE, (j1 + 1) * TILE_SIZE
 
     @property
+    def outline_bounds_l93(self) -> tuple[float, float, float, float]:
+        """Bbox of the outline (Lambert-93), or of the tiles when there is none."""
+        if self.outline is None:
+            return self.bounds_l93
+        return tuple(float(v) for v in self.outline.bounds)  # type: ignore[return-value]
+
+    @property
+    def bounds_world(self) -> list[float] | None:
+        """Manifest `area.bounds` (formats.md §2.2): the outline's world bbox, None without one."""
+        if self.outline is None:
+            return None
+        x0, y0, x1, y1 = self.outline_bounds_l93
+        ox, oy = CITY_ORIGIN
+        return [round(x0 - ox, 2), round(y0 - oy, 2), round(x1 - ox, 2), round(y1 - oy, 2)]
+
+    @property
     def bake_bbox_l93(self) -> tuple[float, float, float, float]:
-        x0, y0, x1, y1 = self.bounds_l93
+        x0, y0, x1, y1 = self.outline_bounds_l93
         m = self.margin
         return x0 - m, y0 - m, x1 + m, y1 + m
 
@@ -47,7 +75,34 @@ def _grid(i0: int, i1: int, j0: int, j1: int) -> tuple[Tile, ...]:
     return tuple(sorted(Tile(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)))
 
 
+@cache
+def paris_outline() -> shapely.Geometry:
+    fc = json.loads(PARIS_GEOJSON.read_text())
+    return shape(fc["features"][0]["geometry"])
+
+
+def tiles_of(outline: shapely.Geometry) -> tuple[Tile, ...]:
+    """The grid cells whose interior intersects `outline` (sorted by (i, j))."""
+    x0, y0, x1, y1 = outline.bounds
+    shapely.prepare(outline)
+    cells = [
+        Tile(i, j)
+        for i in range(math.floor(x0 / TILE_SIZE), math.floor(x1 / TILE_SIZE) + 1)
+        for j in range(math.floor(y0 / TILE_SIZE), math.floor(y1 / TILE_SIZE) + 1)
+    ]
+    boxes = [shapely.box(*t.bounds_l93) for t in cells]
+    hit = shapely.intersects(outline, boxes) & ~shapely.touches(outline, boxes)
+    return tuple(sorted(t for t, h in zip(cells, hit, strict=True) if h))
+
+
+def _paris() -> Area:
+    outline = paris_outline()
+    return Area("paris", tiles_of(outline), margin=1000.0, outline=outline)
+
+
 AREAS: dict[str, Area] = {
+    # All of Paris intra-muros with both Bois (M2-PLAN §2): 490 tiles, 1 km bake margin.
+    "paris": _paris(),
     # 1er + 4e around Châtelet and the islands: 6 × 5 tiles, Lambert-93 x 650 500–653 500,
     # y 6 861 000–6 863 500.
     "m1-slice": Area("m1-slice", _grid(1301, 1306, 13722, 13726), margin=1000.0),
