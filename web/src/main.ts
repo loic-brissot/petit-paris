@@ -6,11 +6,12 @@ import { SimClock } from "./core/clock";
 import { moverRoutesPath, parseWeather, readMoverRoutes } from "./data/formats";
 import { type Build, fetchBin, fetchJson, loadBuild } from "./data/source";
 import { TileStreamer } from "./data/tiles";
-import { pickLang, t } from "./i18n";
+import { t } from "./i18n";
 import {
   FrameProbe,
   gpuInfo,
   guessTier,
+  type QualityChoice,
   storedChoice,
   TIERS,
   type Tier,
@@ -23,11 +24,9 @@ import { Movers } from "./render/movers";
 import { World } from "./render/world";
 import { SimHost } from "./sim/host";
 import { PerfOverlay } from "./ui/perf";
+import { initialLang, UI } from "./ui/ui";
 
-const lang =
-  config.lang === "fr" || config.lang === "en"
-    ? config.lang
-    : pickLang(navigator.languages);
+const lang = initialLang();
 document.documentElement.lang = lang;
 const status = document.getElementById("status")!;
 status.textContent = t(lang, "loading");
@@ -39,7 +38,7 @@ const clock = new SimClock(Date.now, config.startTime);
 // Quality: explicit choice (URL, then stored), else a guess refined by a frame-time probe.
 const gpu = gpuInfo(world.renderer);
 const choice = config.quality ?? storedChoice();
-const auto = choice === "auto" || !TIERS.includes(choice as Tier);
+let auto = choice === "auto" || !TIERS.includes(choice as Tier);
 world.setTier(auto ? guessTier(gpu) : (choice as Tier));
 
 async function boot(): Promise<void> {
@@ -106,10 +105,6 @@ async function boot(): Promise<void> {
     (trains.material as MeshLambertMaterial).needsUpdate = true;
     xrayButton.setAttribute("aria-pressed", String(on));
   };
-  xrayButton.hidden = false;
-  xrayButton.title = t(lang, "xray");
-  xrayButton.onclick = () =>
-    toggleXray(xrayButton.getAttribute("aria-pressed") !== "true");
   if (config.debug.has("xray")) toggleXray(true);
 
   // Day / night from the sun at the sim time; weather from the live feed (or ?weather=).
@@ -142,8 +137,27 @@ async function boot(): Promise<void> {
       toggleXray,
     },
   });
-  status.textContent = build.demo ? t(lang, "demoData") : "";
-  status.hidden = !build.demo;
+
+  // UI: time bar, inspect + follow, tools, info panel, notices.
+  const setQuality = (c: QualityChoice) => {
+    auto = c === "auto";
+    world.setTier(auto ? guessTier(gpu) : (c as Tier));
+    tiles.lodNear = world.settings.lodNear;
+  };
+  const ui = new UI(lang, {
+    world,
+    clock,
+    sim,
+    movers,
+    velib,
+    demo: build.demo,
+    quality: auto ? "auto" : (choice as QualityChoice),
+    setQuality,
+    setXray: toggleXray,
+  });
+  Object.assign((window as unknown as { petitParis: object }).petitParis, {
+    ui,
+  });
 
   if (config.perf) {
     const perf = new PerfOverlay({
@@ -171,6 +185,8 @@ async function boot(): Promise<void> {
     await tiles.ready;
     const probe = new FrameProbe();
     const sample = (dt: number) => {
+      // A manual choice in the meantime wins over the probe.
+      if (!auto) return void world.onFrame.delete(sample);
       probe.sample(dt * 1000);
       if (!probe.done) return;
       world.onFrame.delete(sample);

@@ -127,6 +127,13 @@ export class VelibLayer {
     }
   }
 
+  /** Last fill of station i, [mech, ebike, docks], null when unknown. */
+  fillOf(i: number): [number, number, number] | null {
+    const a = this.last[3 * i];
+    if (a === undefined || a >= UNKNOWN - 1) return null;
+    return [a, this.last[3 * i + 1]!, this.last[3 * i + 2]!];
+  }
+
   /** Index of the station nearest a ground point within `radius` m, or -1. */
   nearest(x: number, y: number, radius: number): number {
     let best = -1;
