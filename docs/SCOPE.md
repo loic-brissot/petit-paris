@@ -206,7 +206,7 @@ petit-paris/
 
 - **M0, Foundations** ✅ (2026-12-06): repo, CI, Terraform bootstrap + IAM, CloudFront hello-world, pipeline
   skeleton, coordinate/tile conventions.
-- **M1, Vertical slice** (~1er/4e: Châtelet, Île de la Cité, Seine): stylised buildings, Seine,
+- **M1, Vertical slice** ([implementation plan](M1-PLAN.md)) (~1er/4e: Châtelet, Île de la Cité, Seine): stylised buildings, Seine,
   streets, metro/RER x-ray, Vélib' live, cars/bikes/pedestrians, time scrub, inspect/follow,
   day/night + weather, FR/EN, deployed.
 - **M2, All of Paris (public launch)**: all tiles, all metro/RER, tram (T2, T3a, T3b), city-wide sims, search/fly-to,
