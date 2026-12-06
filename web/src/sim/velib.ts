@@ -8,6 +8,10 @@
 // 3. Unpaired departures (the arrival hasn't been seen yet, e.g. "now") head at 14 km/h to a
 //    destination drawn by a gravity model seeded by the event. When the arrival shows up in a
 //    later history file, the next inference pairs them for real.
+//
+// City-wide (docs/M2-PLAN.md §6 C14), only rides passing near the view are drawn, nearest first.
+// Each follows the bike network of a fixed corridor of tiles around its straight line
+// (`RideRouter`), fetched on demand, so its path is the same in every browser.
 
 import { hashSeed, mulberry32 } from "../rng";
 import {
@@ -20,9 +24,11 @@ import {
 } from "../data/formats";
 import type { StationPlacer } from "../data/velibPlacement";
 import { TILE_SIZE, CITY_ORIGIN, tileFromId } from "../geo";
-import { along, cumulative, type PolylineGraph } from "./graph";
+import { along, cumulative, PolylineGraph } from "./graph";
 import type { Layer, LayerWriter, Views } from "./layout";
 import { MAX_STATIONS } from "./layout";
+import type { MoverStore } from "./moverdata";
+import { ringRadius } from "./ambient";
 import type { BuildInfo, FromWorker, VelibStationInfo } from "./protocol";
 import {
   type FrameRequest,
@@ -227,6 +233,88 @@ const STATIONS_EVERY = 3_600_000;
 
 type Fetch = (url: string, cache?: RequestCache) => Promise<unknown>;
 
+/** Tile centres within this of a ride's straight line make its corridor (m). */
+export const CORRIDOR = 600;
+/** Longer corridors (rides over ~7 km) are drawn straight. */
+export const MAX_CORRIDOR_TILES = 40;
+
+/** Distance² from (px, py) to the segment (ax, ay)–(bx, by). */
+export function segDist2(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const u =
+    l2 > 0
+      ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2))
+      : 0;
+  return (px - ax - u * dx) ** 2 + (py - ay - u * dy) ** 2;
+}
+
+export interface Router {
+  /** Ride path, null for a straight line, undefined while its data is loading. */
+  path(
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+  ): Float32Array | null | undefined;
+}
+
+/** Routes rides on the bike libraries of the tiles along them (one graph, edges tagged by tile). */
+export class RideRouter implements Router {
+  readonly graph = new PolylineGraph();
+
+  constructor(private readonly store: MoverStore) {
+    store.onLoad.add((kind, k) => {
+      if (kind !== "bike") return;
+      const r = store.get("bike", k);
+      for (let q = 0; q < (r?.count ?? 0); q++)
+        this.graph.addPolyline(
+          r!.xy,
+          r!.vertexOffset[q]!,
+          r!.vertexOffset[q + 1]!,
+          k,
+        );
+    });
+    store.onEvict.add((kind, k) => {
+      if (kind === "bike") this.graph.removeTag(k);
+    });
+  }
+
+  /** Area tiles whose centre is within `CORRIDOR` of the segment, by index. */
+  corridor(ax: number, ay: number, bx: number, by: number): number[] {
+    const c = this.store.centres;
+    const out: number[] = [];
+    for (let k = 0; k < c.length / 2; k++)
+      if (
+        segDist2(c[2 * k]!, c[2 * k + 1]!, ax, ay, bx, by) <=
+        CORRIDOR * CORRIDOR
+      )
+        out.push(k);
+    return out;
+  }
+
+  path(
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+  ): Float32Array | null | undefined {
+    const c = this.corridor(ax, ay, bx, by);
+    if (!c.length || c.length > MAX_CORRIDOR_TILES) return null;
+    this.store.want("bike", c, true);
+    if (!c.every((k) => this.store.settled("bike", k))) return undefined;
+    return this.graph.path(ax, ay, bx, by, new Set(c));
+  }
+}
+
 export class VelibSource implements SimSource {
   readonly name = "velib";
   private stations: VelibStations | null = null;
@@ -250,7 +338,7 @@ export class VelibSource implements SimSource {
   constructor(
     private readonly build: BuildInfo,
     private readonly fetchJson: Fetch,
-    private readonly graph: PolylineGraph | null,
+    private readonly router: Router | null,
     private readonly post: (m: FromWorker) => void,
     margin = 1500,
     private readonly placer: StationPlacer | null = null,
@@ -400,14 +488,15 @@ export class VelibSource implements SimSource {
     }
   }
 
-  private pathOf(r: Ride): { xy: Float32Array; d: Float32Array } {
+  /** The ride's path, or null while its corridor is loading. */
+  private pathOf(r: Ride): { xy: Float32Array; d: Float32Array } | null {
     let p = this.paths.get(r.id);
     if (!p) {
       const a = this.pos[r.from]!;
       const b = this.pos[r.to]!;
-      const xy =
-        this.graph?.path(a.x, a.y, b.x, b.y) ??
-        new Float32Array([a.x, a.y, b.x, b.y]);
+      const routed = this.router ? this.router.path(a.x, a.y, b.x, b.y) : null;
+      if (routed === undefined) return null;
+      const xy = routed ?? new Float32Array([a.x, a.y, b.x, b.y]);
       p = { xy, d: cumulative(xy) };
       if (this.paths.size > 3000) this.paths.clear();
       this.paths.set(r.id, p);
@@ -445,18 +534,25 @@ export class VelibSource implements SimSource {
       st[3 * i + 1] = f ? f[1] : 0xffff;
       st[3 * i + 2] = f ? f[2] : 0xffff;
     });
-    // Rides in progress (both ends known, or the start in the shown area).
+    // Rides in progress whose straight line passes within the ring of the view target, nearest
+    // first (ties: ride id), so the cap keeps the ones in view.
     const w = out.velib;
-    const [x0, y0, x1, y1] = this.bbox;
+    const vx = req.cx;
+    const vy = -req.cz;
+    const R = ringRadius(req.width);
+    const near: [number, Ride][] = [];
     for (const r of this.rides) {
       if (r.t0 > t) break;
       if (t >= r.t1) continue;
       const a = this.pos[r.from]!;
-      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) {
-        const b = this.pos[r.to]!;
-        if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
-      }
+      const b = this.pos[r.to]!;
+      const d2 = segDist2(vx, vy, a.x, a.y, b.x, b.y);
+      if (d2 <= R * R) near.push([d2, r]);
+    }
+    near.sort((p, q) => p[0] - q[0] || p[1].id - q[1].id);
+    for (const [, r] of near) {
       const p = this.pathOf(r);
+      if (!p) continue;
       const len = p.d[p.d.length - 1]!;
       const s = ((t - r.t0) / (r.t1 - r.t0)) * len;
       const q = along(p.xy, p.d, 0, p.d.length, s, this.pt);

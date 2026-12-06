@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PolylineGraph, along, cumulative } from "./graph";
 import {
+  segDist2,
   DETOUR,
   MAX_KMH,
   expandEvents,
@@ -165,6 +166,14 @@ describe("fillAt", () => {
   });
 });
 
+describe("segDist2", () => {
+  it("measures to the segment, clamped at its ends", () => {
+    expect(segDist2(50, 10, 0, 0, 100, 0)).toBeCloseTo(100);
+    expect(segDist2(-30, 40, 0, 0, 100, 0)).toBeCloseTo(2500);
+    expect(segDist2(3, 4, 0, 0, 0, 0)).toBeCloseTo(25);
+  });
+});
+
 describe("PolylineGraph", () => {
   // A 3×3 grid of 100 m streets.
   const g = new PolylineGraph();
@@ -196,6 +205,50 @@ describe("PolylineGraph", () => {
   });
   it("returns null far from the network", () =>
     expect(g.path(5000, 5000, 0, 0)).toBeNull());
+  it("routes only on the allowed tags, whatever order they were added in", () => {
+    // Two parallel routes from (0,0) to (200,0): straight along y=0 (tag 1), or via y=100 (tag 2).
+    const add = (h: PolylineGraph, tag: number) =>
+      tag === 1
+        ? h.addPolyline(new Float32Array([0, 0, 100, 0, 200, 0]), 0, 3, 1)
+        : h.addPolyline(
+            new Float32Array([0, 0, 0, 100, 100, 100, 200, 100, 200, 0]),
+            0,
+            5,
+            2,
+          );
+    const a = new PolylineGraph();
+    add(a, 1);
+    add(a, 2);
+    const b = new PolylineGraph();
+    add(b, 2);
+    add(b, 1);
+    for (const h of [a, b]) {
+      expect(cumulative(h.path(0, 0, 200, 0)!).at(-1)).toBeCloseTo(200);
+      expect(
+        cumulative(h.path(0, 0, 200, 0, new Set([2]))!).at(-1),
+      ).toBeCloseTo(400);
+    }
+    expect([...a.path(0, 0, 200, 0, new Set([1, 2]))!]).toEqual([
+      ...b.path(0, 0, 200, 0, new Set([1, 2]))!,
+    ]);
+    a.removeTag(1);
+    expect(cumulative(a.path(0, 0, 200, 0)!).at(-1)).toBeCloseTo(400);
+    expect(a.path(0, 0, 200, 0, new Set([1]))).toBeNull();
+  });
+  it("breaks equal-cost ties the same way in any insertion order", () => {
+    // A square: two equal paths from (0,0) to (100,100).
+    const lines = [
+      [0, 0, 100, 0, 100, 100],
+      [0, 0, 0, 100, 100, 100],
+    ];
+    const run = (order: number[]) => {
+      const h = new PolylineGraph();
+      for (const k of order)
+        h.addPolyline(new Float32Array(lines[k]!), 0, 3, k);
+      return [...h.path(0, 0, 100, 100)!];
+    };
+    expect(run([0, 1])).toEqual(run([1, 0]));
+  });
   it("walks along a polyline", () => {
     const xy = new Float32Array([0, 0, 100, 0, 100, 100]);
     const d = cumulative(xy);

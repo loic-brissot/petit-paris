@@ -79,3 +79,37 @@ On **iPhone 12 (Safari)** and **Pixel 6a (Chrome)**, at the deployed URL with `?
    at ×60, the info panel: all usable with the thumb, nothing hidden by the notch or home bar.
 6. No thermal throttling after 5 min (fps unchanged), and memory stable (Safari Web Inspector).
 7. "worker" row: SAB on both (crossOriginIsolated); `?debug=nosab` still runs.
+
+## City-wide sim (C14)
+
+The worker simulates only the tiles of the active ring around the view target, nearest first, and
+fetches their mover files on demand (`sim/moverdata.ts`, `sim/ambient.ts`): radius
+`width / 2 + 1 km`, clamped to 1.5–2 km, at most 50 tiles. Files are evicted least recently wanted
+beyond 400. Vélib' rides near the view are routed on the bike libraries of the tiles along them.
+The worker posts `simMs` (CPU per frame, mean and max over a second) and `moverFiles` (files held,
+loading, queued, MB) as status.
+
+Measured with `src/sim/profile.test.ts` on a city-wide bake (777-tile bbox, desktop Apple silicon, Node),
+view on Châtelet at 18:00 on a weekday:
+
+| Area                 | Width 300 m (walkers on) | Width 1 200 m | Width 12 km      | Files held at 12 km |
+| -------------------- | ------------------------ | ------------- | ---------------- | ------------------- |
+| All Paris, 777 tiles | 2.5 ms, 32 tiles         | 1.7 ms        | 2.5 ms, 50 tiles | 164 (6.0 MB)        |
+| 30-tile cut          | 2.3 ms, 30 tiles         | 1.5 ms        | 1.5 ms           | 120 (4.5 MB)        |
+
+The cost depends on the ring, not on the area. Expect a Pixel 6a to be 4–6× slower than the desktop.
+
+### Real-device checks, city-wide (C16, by hand)
+
+On the Pixel 6a (Chrome, remote DevTools) and iPhone 12 (Safari Web Inspector), with `?perf`:
+
+1. Worker CPU: in the DevTools Performance panel, record 10 s with the "sim" worker track, at
+   Châtelet width 300 m (walkers on), at width 1 200 m, and at the 12 km overview. Note the mean and
+   max sim task length. Target: mean ≤ 8 ms, max ≤ 16 ms, so the worker keeps up at 30 fps or better.
+2. The same at République and Gare du Nord at 08:30 on a weekday (`?t=…T08:30`), the busiest hour.
+3. Pan across the city at width 1 200 m for 60 s: movers appear in the new area within about 2 s,
+   no long tasks over 50 ms on the main thread, and worker memory stays under about 60 MB
+   (Memory panel, "sim" worker).
+4. Zoom from 300 m to 12 km and back: mover data transferred ("MB in") grows by at most about 5 MB.
+5. Two devices on the same shared URL and the same `?t=`: the same cars, bikes and pedestrians in
+   the same places.
