@@ -12,8 +12,13 @@ export interface BuildInfo {
 }
 
 export interface VelibStationInfo {
+  /** Raw GBFS point (ride routing, distances). */
   x: number;
   y: number;
+  /** Pad pose: centre on the sidewalk and long axis (radians, CCW from +x), docs/formats.md §8. */
+  px: number;
+  py: number;
+  yaw: number;
   capacity: number;
   name: string;
 }

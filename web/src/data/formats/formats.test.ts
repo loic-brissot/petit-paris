@@ -24,6 +24,7 @@ import {
   readPeds,
   readShapes,
   readTrips,
+  readVelibPlacement,
   tripsPath,
   velibHistoryPath,
 } from ".";
@@ -100,6 +101,16 @@ describe("binary fixtures", () => {
     const p = readPeds(bin("peds/1301_13722.bin"));
     assertFields(p, expected["peds/1301_13722.bin"]!);
     expect(p.rate[1 * 72 + 2 * 24 + 10]).toBe(2 * 3 * 10 * 0.5);
+  });
+
+  it("reads the Vélib' placement", () => {
+    const p = readVelibPlacement(bin("velib/placement.bin"));
+    assertFields(p, expected["velib/placement.bin"]!);
+    const ids = (
+      parseVelibStations(text("live/velib/stations.json"))
+        .stations as string[][]
+    ).map((s) => s[0]!);
+    expect(p.ids).toEqual(ids.slice(0, 2).sort());
   });
 
   it("is zero-copy on aligned input and copes with unaligned views", () => {

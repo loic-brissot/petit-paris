@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import glb, live, manifest, movers, transit
+from . import glb, live, manifest, movers, transit, velib
 
 FIXTURES_DIR = Path(__file__).resolve().parents[4] / "fixtures"
 BUILD = "2026-12-08T05-00Z-1a2b3c4"
@@ -440,6 +440,22 @@ WEATHER_CURRENT: dict[str, Any] = {
 }
 
 
+# --- Vélib' placement ----------------------------------------------------------------------------
+
+
+def _placement() -> velib.VelibPlacement:
+    # Station ids of VELIB_STATIONS (sorted); the retired one has no pad.
+    return velib.VelibPlacement(
+        ids=["213688169", "516709288"],
+        xy=np.array([[-457.5, 118.25], [-776.0, 316.5]], np.float32),
+        yaw=np.array([0.5, 3.0], np.float32),
+    )
+
+
+def _expect_placement(p: velib.VelibPlacement) -> dict[str, Any]:
+    return {"count": p.count, "ids": p.ids, "xy": _f32list(p.xy), "yaw": _f32list(p.yaw)}
+
+
 # --- assembly ------------------------------------------------------------------------------------
 
 
@@ -466,6 +482,10 @@ def build_fixtures() -> dict[str, bytes]:
     peds = _peds()
     files[f"peds/{TILE}.bin"] = movers.write_peds(peds)
     expected[f"peds/{TILE}.bin"] = _expect_peds(peds)
+
+    placement = _placement()
+    files[velib.PLACEMENT_PATH] = velib.write_placement(placement)
+    expected[velib.PLACEMENT_PATH] = _expect_placement(placement)
 
     building, ground = {"buildings": _building_mesh()}, _ground_meshes()
     files[f"tiles/{TILE}/lod0.glb"] = _build_glb("lod0", building, quantize=True)

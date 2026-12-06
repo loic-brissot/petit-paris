@@ -6,3 +6,4 @@ export * from "./live";
 export * from "./manifest";
 export * from "./movers";
 export * from "./transit";
+export * from "./velib";

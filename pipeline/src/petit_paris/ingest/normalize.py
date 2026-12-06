@@ -178,3 +178,21 @@ def normalize_bike_counters(counts: Path) -> tuple[pd.DataFrame, gpd.GeoDataFram
         crs="EPSG:2154",
     )
     return prof, sites
+
+
+def normalize_velib_stations(path: Path) -> pd.DataFrame:
+    """GBFS `station_information` → `station_id` (str, as the live feed writes it), Lambert-93
+    `x, y` and `capacity`. Sorted by id."""
+    stations = json.loads(path.read_bytes())["data"]["stations"]
+    lon = np.array([float(s["lon"]) for s in stations])
+    lat = np.array([float(s["lat"]) for s in stations])
+    x, y = lonlat_to_l93(lon, lat)
+    df = pd.DataFrame(
+        {
+            "station_id": [str(s["station_id"]) for s in stations],
+            "x": x,
+            "y": y,
+            "capacity": [int(s.get("capacity") or 0) for s in stations],
+        }
+    )
+    return df.drop_duplicates("station_id").sort_values("station_id").reset_index(drop=True)

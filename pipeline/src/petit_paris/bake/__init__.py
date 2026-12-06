@@ -53,7 +53,7 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings", "ground", "transit", "movers")
+STAGES = ("buildings", "ground", "transit", "movers", "velib")
 
 
 def today_paris() -> date:
@@ -102,6 +102,12 @@ def run(
             .to_pandas()
         )
         bake_pedestrians(ctx, roads, stations)
+    if "velib" in stages:
+        import geopandas as gpd
+
+        from .velib import bake_velib
+
+        bake_velib(ctx, gpd.read_parquet(ctx.work / "osm_roads.parquet"))
     from .manifest import write_manifest
 
     try:

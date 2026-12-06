@@ -18,6 +18,7 @@ import {
   parseVelibLatest,
   parseVelibStations,
 } from "../data/formats";
+import type { StationPlacer } from "../data/velibPlacement";
 import { TILE_SIZE, CITY_ORIGIN, tileFromId } from "../geo";
 import { along, cumulative, type PolylineGraph } from "./graph";
 import type { Layer, LayerWriter, Views } from "./layout";
@@ -252,6 +253,7 @@ export class VelibSource implements SimSource {
     private readonly graph: PolylineGraph | null,
     private readonly post: (m: FromWorker) => void,
     margin = 1500,
+    private readonly placer: StationPlacer | null = null,
   ) {
     let x0 = Infinity;
     let y0 = Infinity;
@@ -308,12 +310,23 @@ export class VelibSource implements SimSource {
     this.names = names;
     this.paths.clear();
     this.version++;
-    const info: VelibStationInfo[] = this.keep.map((k) => ({
-      x: pos[k]!.x,
-      y: pos[k]!.y,
-      capacity: pos[k]!.capacity,
-      name: names[k]!,
-    }));
+    const info: VelibStationInfo[] = this.keep.map((k) => {
+      const { x, y, capacity } = pos[k]!;
+      const pad = this.placer?.place(st.stations[k]![0], x, y) ?? {
+        x,
+        y,
+        yaw: 0,
+      };
+      return {
+        x,
+        y,
+        px: pad.x,
+        py: pad.y,
+        yaw: pad.yaw,
+        capacity,
+        name: names[k]!,
+      };
+    });
     this.post({ type: "velibStations", stations: info });
   }
 

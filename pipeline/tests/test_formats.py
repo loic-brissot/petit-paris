@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from petit_paris.formats import FormatError, glb, live, manifest, movers, transit
+from petit_paris.formats import FormatError, glb, live, manifest, movers, transit, velib
 from petit_paris.formats.fixtures import FIXTURES_DIR, build_fixtures
 
 EXPECTED = json.loads((FIXTURES_DIR / "expected.json").read_text())
@@ -86,6 +86,24 @@ def test_peds() -> None:
     p = movers.read_peds(fx("peds/1301_13722.bin"))
     _assert_fields(p, EXPECTED["peds/1301_13722.bin"], ROUTES_MAP)
     assert p.rate.shape == (2, 3, 24) and p.rate[1, 2, 10] == 2 * 3 * 10 * 0.5
+
+
+def test_velib_placement() -> None:
+    p = velib.read_placement(fx(velib.PLACEMENT_PATH))
+    _assert_fields(p, EXPECTED[velib.PLACEMENT_PATH], {})
+    # Ids are the GBFS station_id of the live fixture, minus the retired station.
+    ids = [s[0] for s in live.load_velib_stations(fx("live/velib/stations.json"))["stations"]]
+    assert p.ids == sorted(ids[:2])
+
+
+def test_velib_placement_validates() -> None:
+    xy = np.zeros((2, 2), np.float32)
+    with pytest.raises(FormatError, match="sorted"):
+        velib.write_placement(velib.VelibPlacement(["b", "a"], xy, np.zeros(2, np.float32)))
+    with pytest.raises(FormatError, match="yaw"):
+        velib.write_placement(velib.VelibPlacement(["a", "b"], xy, np.array([0, 3.2], np.float32)))
+    empty = velib.write_placement(velib.VelibPlacement([], np.zeros((0, 2)), np.zeros(0)))
+    assert velib.read_placement(empty).count == 0
 
 
 def test_readers_are_zero_copy() -> None:

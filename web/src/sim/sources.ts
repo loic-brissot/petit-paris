@@ -2,6 +2,11 @@
 // C6 ambient) registers its source here.
 
 import { fetchBin, fetchJson } from "../data/source";
+import {
+  StationPlacer,
+  StreetSnapper,
+  loadVelibPlacement,
+} from "../data/velibPlacement";
 import { AmbientModel, AmbientSource } from "./ambient";
 import { DebugSource } from "./debug";
 import { PolylineGraph } from "./graph";
@@ -25,7 +30,19 @@ async function velib(build: BuildInfo, post: Post): Promise<VelibSource> {
     for (let k = 0; k < r.count; k++)
       graph.addPolyline(r.xy, r.vertexOffset[k]!, r.vertexOffset[k + 1]!);
   }
-  const src = new VelibSource(build, fetchJson, graph, post);
+  // Pads: the baked placement, else the raw point aligned to the nearest drive or bike street.
+  const streets = new StreetSnapper();
+  for (const mode of ["bike", "car"] as const)
+    for (const r of data?.routes[mode] ?? [])
+      for (let k = 0; k < (r?.count ?? 0); k++)
+        streets.addPolyline(
+          r!.xy,
+          r!.vertexOffset[k]!,
+          r!.vertexOffset[k + 1]!,
+        );
+  const table = await loadVelibPlacement(build.root, fetchBin);
+  const placer = new StationPlacer(table, streets.size ? streets : null);
+  const src = new VelibSource(build, fetchJson, graph, post, undefined, placer);
   await src.start();
   return src;
 }

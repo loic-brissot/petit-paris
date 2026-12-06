@@ -211,6 +211,16 @@ def download_bike_counters(area: Area) -> list[Fetched]:
     ]
 
 
+# --- Vélib' stations (GBFS) ----------------------------------------------------------------------
+
+VELIB_GBFS = "https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole"
+
+
+def download_velib_stations(area: Area) -> list[Fetched]:
+    path = paths.RAW / "velib" / "station_information.json"
+    return [fetch(f"{VELIB_GBFS}/station_information.json", path, max_age=DAY)]
+
+
 SOURCES: list[Source] = [
     Source("apur-emprise-batie", "ODbL-1.0", "Apur, emprise bâtie", download_apur),
     Source("ign-bdtopo", "etalab-2.0", "IGN BD TOPO, bâtiments", download_bdtopo),
@@ -222,5 +232,6 @@ SOURCES: list[Source] = [
         "paris-comptages-routiers", "ODbL-1.0", "Paris, comptages routiers", download_road_counters
     ),
     Source("paris-comptages-velo", "ODbL-1.0", "Paris, comptages vélo", download_bike_counters),
+    Source("velib-gbfs", "ODbL-1.0", "Vélib' Métropole, GBFS stations", download_velib_stations),
 ]
 SOURCES_BY_ID = {s.id: s for s in SOURCES}

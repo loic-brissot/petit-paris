@@ -96,7 +96,7 @@ All `.bin` files share one container layout:
   work). `f32` values are finite (no NaN / ±Inf).
 - Readers must accept an `ArrayBuffer` or a `Uint8Array` view; if the view's `byteOffset % 4 ≠ 0` they
   copy once, otherwise they are zero-copy.
-- Magic numbers: `PPSH` shapes, `PPTR` trips, `PPMR` mover routes, `PPPS` pedestrian spawns.
+- Magic numbers: `PPSH` shapes, `PPTR` trips, `PPMR` mover routes, `PPPS` pedestrian spawns, `PPVP` Vélib' placement.
 
 ### 1.6 Hosting
 
@@ -450,3 +450,42 @@ Any of these may be `null` if Open-Meteo returns `null`; extra keys are kept and
 - A breaking change to a format bumps its `schema` (JSON) or version (binary header) and lands with
   updated writers, readers, fixtures and this file in one PR.
 - Readers support exactly one version per format in M1; a mismatch is a hard error.
+
+## 8. Vélib' placement (baked)
+
+### 8.1 `velib/placement.bin` — magic `PPVP`
+
+Where each Vélib' dock pad stands: on the sidewalk, parallel to the street, instead of on the raw GBFS
+point (often in the parking lane or mid-street). Baked by `petit-paris bake --only velib` from the GBFS
+`station_information` snapshot taken at ingest, the OSM roads and the building footprints.
+
+The file is at the **fixed path `velib/placement.bin`** under `assets/v{build}/` and is **not listed in
+the manifest**. It is optional: a build without it (or a 404) is valid, and the client falls back to the
+raw point for every station.
+
+Header (12 bytes): magic, version, flags, then
+
+| Offset | Type | Field |
+|---|---|---|
+| 8 | `u32` | `N`, number of stations |
+
+Sections, in order:
+
+| Section | Type | Length | Content |
+|---|---|---|---|
+| `ids` | string table | `N` | GBFS `station_id` (the `id` of `live/velib/stations.json`, §6.1), sorted ascending by UTF-8 bytes, unique |
+| `xy` | `f32` | `2N` | World `x, y` of the pad centre |
+| `yaw` | `f32` | `N` | Pad long axis, radians in `[0, π)`, counter-clockwise from +x (east) seen from above. The axis has no direction: `yaw` and `yaw + π` are the same pad |
+
+Rules:
+
+- Lookup is by `station_id`, never by index: `live/velib/stations.json` is append-only and the
+  placement is rebuilt with every bake, so a station may be in one and not the other. Stations absent
+  from the table (new, or outside the baked area) use the fallback below.
+- Placement (informative; the bake owns the details): snap the GBFS point to the nearest drivable or
+  cycleway edge within 40 m, set `yaw` to the edge's bearing, offset the centre by half the street's
+  width (`STREET_WIDTH`, `bake/ground.py`) + 1.5 m along the edge normal, on the side the GBFS point
+  is on, then slide along the edge (up to 20 m) so the pad does not overlap a building.
+- Client fallback (normative for the client): for a station missing from the table, keep the raw GBFS
+  point as the centre and set `yaw` to the bearing of the nearest street segment of the client's street
+  graph, or `0` if none lies within 40 m.

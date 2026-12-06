@@ -72,6 +72,10 @@ def _normalize(area: Area, source_id: str, files: list[Fetched]) -> None:
             prof.to_parquet(w / "bike_profile.parquet")
             sites.to_parquet(w / "bike_sites.parquet")
             log.info("bike counters: %d sites", len(sites))
+        case "velib-gbfs":
+            v = normalize.normalize_velib_stations(files[0].path)
+            v.to_parquet(w / "velib_stations.parquet")
+            log.info("velib stations: %d", len(v))
         case _:
             raise ValueError(source_id)
 

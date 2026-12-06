@@ -76,7 +76,7 @@ export class VelibLayer {
     const all = k !== this.lastScale;
     this.lastScale = k;
     let dirty = false;
-    // Docks run east–west, in a station-seeded direction so rows don't look stamped.
+    // Pads lie on the sidewalk, parallel to the street (pose from the placement table).
     for (let i = 0; i < this.stations.length; i++) {
       const a = fill[3 * i]!;
       const b = fill[3 * i + 1]!;
@@ -94,12 +94,11 @@ export class VelibLayer {
       dirty = true;
       const st = this.stations[i]!;
       const L = padLength(st.capacity) * k;
-      const yaw =
-        ((Math.round(st.x) * 7 + Math.round(st.y) * 13) & 1) * (Math.PI / 2);
+      const yaw = st.yaw;
       this.q.setFromAxisAngle(this.p.set(0, 1, 0), yaw);
       const dir = this.s.set(Math.cos(yaw), 0, -Math.sin(yaw)).clone();
       // Pad.
-      this.p.set(st.x, 0, -st.y);
+      this.p.set(st.px, 0, -st.py);
       this.m.compose(this.p, this.q, this.s.set(L, 0.35 * k, 3 * k));
       this.pad.setMatrixAt(i, this.m);
       // Bars: share of the dock count, mech from one end, then ebike.
@@ -109,7 +108,7 @@ export class VelibLayer {
       const le = known ? (b / total) * L : 0;
       const bar = (mesh: InstancedMesh, from: number, len: number) => {
         const mid = -L / 2 + from + len / 2;
-        this.p.set(st.x + dir.x * mid, 0.3 * k, -st.y + dir.z * mid);
+        this.p.set(st.px + dir.x * mid, 0.3 * k, -st.py + dir.z * mid);
         this.m.compose(
           this.p,
           this.q,
@@ -139,7 +138,7 @@ export class VelibLayer {
     let best = -1;
     let bd = radius * radius;
     this.stations.forEach((s, k) => {
-      const d = (s.x - x) ** 2 + (s.y - y) ** 2;
+      const d = (s.px - x) ** 2 + (s.py - y) ** 2;
       if (d < bd) {
         bd = d;
         best = k;
