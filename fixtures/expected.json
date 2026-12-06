@@ -508,5 +508,109 @@
    }
   },
   "byteLength": 2180
+ },
+ "supertiles/325_3430/lod2.glb": {
+  "kind": "lod2",
+  "tile": "325_3430",
+  "groups": {
+   "buildings": {
+    "vertices": 20,
+    "triangles": 10,
+    "bboxMin": [
+     -1250.0,
+     0.0,
+     730.0
+    ],
+    "bboxMax": [
+     -1230.0,
+     18.0,
+     750.0
+    ],
+    "firstColor": [
+     222,
+     205,
+     170,
+     255
+    ]
+   },
+   "landmarks": {
+    "vertices": 20,
+    "triangles": 10,
+    "bboxMin": [
+     -360.0,
+     0.0,
+     -250.0
+    ],
+    "bboxMax": [
+     -350.0,
+     52.0,
+     -240.0
+    ],
+    "firstColor": [
+     200,
+     190,
+     160,
+     255
+    ]
+   },
+   "ground": {
+    "vertices": 4,
+    "triangles": 2,
+    "bboxMin": [
+     -2000.0,
+     0.0,
+     0.0
+    ],
+    "bboxMax": [
+     0.0,
+     0.0,
+     2000.0
+    ],
+    "firstColor": [
+     220,
+     198,
+     165,
+     255
+    ]
+   }
+  },
+  "byteLength": 4160
+ },
+ "landmarks/tour-saint-jacques.glb": {
+  "kind": "landmark",
+  "landmark": "tour-saint-jacques",
+  "groups": {
+   "landmarks": {
+    "vertices": 20,
+    "triangles": 10,
+    "bboxMin": [
+     -5.0,
+     0.0,
+     -5.0
+    ],
+    "bboxMax": [
+     5.0,
+     52.0,
+     5.0
+    ],
+    "firstColor": [
+     200,
+     190,
+     160,
+     255
+    ]
+   }
+  },
+  "byteLength": 1696
+ },
+ "search/fold": {
+  "Châtelet": "chatelet",
+  "Saint-Germain-l'Auxerrois": "saint germain l auxerrois",
+  "Sacré-Cœur": "sacre coeur",
+  "  Rue  d’Aboukir ": "rue d aboukir",
+  "Place de l'Hôtel-de-Ville – Esplanade de la Libération": "place de l hotel de ville esplanade de la liberation",
+  "ÆON Straße": "aeon strasse",
+  "Pont Neuf (1607)": "pont neuf 1607",
+  "ÉGLISE SAINT-EUSTACHE": "eglise saint eustache"
  }
 }

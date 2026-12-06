@@ -16,8 +16,9 @@ export interface DataSource {
   /** Root URL ending in `/`. */
   root: string;
   /**
-   * `cdn`: `{root}assets/current.json` → `{root}assets/v{build}/…`, live under `{root}live/`.
-   * `flat`: `{root}current.json`, `{root}manifest.json`, build files and `live/` all under `{root}`.
+   * `cdn`: `{root}assets/current.json` → `{root}assets/world/v{build}/…` and
+   *   `{root}assets/transit/v{build}/…`, live under `{root}live/`.
+   * `flat`: the world build and `live/` under `{root}`, the transit build under `{root}transit/`.
    */
   layout: "cdn" | "flat";
   fallback?: DataSource;

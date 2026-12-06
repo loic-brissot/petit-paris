@@ -7,14 +7,22 @@ import {
   NONE_U16,
   NONE_U32,
   NONE_U8,
+  type TileKind,
   dayTypeOf,
+  fold,
+  mergeManifests,
   moverRoutesPath,
   parseCurrent,
   parseDemand,
   parseManifest,
   parseRoutes,
+  parseSearchIndex,
   parseStations,
   parseTileGlb,
+  parseTransitManifest,
+  parseWorldManifest,
+  stationModes,
+  supertileOf,
   parseVelibHistory,
   parseVelibLatest,
   parseVelibStations,
@@ -143,9 +151,12 @@ describe("binary fixtures", () => {
 });
 
 describe("JSON fixtures", () => {
-  it("parses the manifest and resolves paths", () => {
-    const m = parseManifest(text("manifest.json"));
-    expect(tripsPath(m, "2026-12-08", 8)).toBe("transit/2026-12-08/08.bin");
+  const world = () => parseWorldManifest(text("manifest.json"));
+  const transit = () => parseTransitManifest(text("transit/manifest.json"));
+
+  it("parses the manifests and resolves paths", () => {
+    const m = mergeManifests(world(), transit());
+    expect(tripsPath(m, "2026-12-08", 8)).toBe("2026-12-08/08.bin");
     expect(moverRoutesPath(m, "walk", "1301_13722")).toBe(
       "movers/walk/1301_13722.bin",
     );
@@ -154,25 +165,94 @@ describe("JSON fixtures", () => {
       (expected["tiles/1301_13722/lod0.glb"]!.byteLength as number) +
         (expected["tiles/1301_13722/ground.glb"]!.byteLength as number),
     );
+    expect(m.supertiles!["325_3430"]!.bytes).toBe(
+      expected["supertiles/325_3430/lod2.glb"]!.byteLength,
+    );
+    expect(m.landmarks!.map((l) => l.glb)).toEqual([
+      "landmarks/tour-saint-jacques.glb",
+    ]);
+    expect(m.sources.map((s) => s.id)).toEqual([
+      "apur-emprise-batie",
+      "idfm-gtfs",
+    ]);
+    expect(m.transitBuild).toBe(transit().build);
     expect(m.waterZ).toBe(-4);
     expect(() =>
-      parseManifest({ ...JSON.parse(text("manifest.json")), waterZ: 2 }),
+      parseWorldManifest({ ...JSON.parse(text("manifest.json")), waterZ: 2 }),
     ).toThrow();
     expect(dayTypeOf(m, "2026-12-08")).toBe("weekday");
     expect(dayTypeOf(m, "2026-12-12")).toBe("saturday");
     expect(dayTypeOf(m, "2026-12-13")).toBe("sunday_holiday");
-    expect(parseCurrent(text("current.json")).manifest).toBe(
-      "v2026-12-08T05-00Z-1a2b3c4/manifest.json",
+  });
+
+  it("parses the build pointer", () => {
+    const c = parseCurrent(text("current.json"));
+    expect(c.paused).toBe(false);
+    expect(c.world!.manifest).toBe(`world/v${world().build}/manifest.json`);
+    expect(c.transit!.manifest).toBe(
+      `transit/v${transit().build}/manifest.json`,
     );
+    expect(parseCurrent({ schema: 2, paused: true })).toEqual({
+      schema: 2,
+      paused: true,
+    });
+    expect(() => parseCurrent({ schema: 2, world: world().build })).toThrow(
+      /transit/,
+    );
+    expect(() => parseCurrent({ schema: 2, paused: 1 })).toThrow(/paused/);
+  });
+
+  it("reads schema 1 (legacy) as both layers", () => {
+    const w = JSON.parse(text("manifest.json"));
+    const t = JSON.parse(text("transit/manifest.json"));
+    for (const k of ["layer", "supertiles", "landmarks", "search"]) delete w[k];
+    const legacy = {
+      ...w,
+      schema: 1,
+      calendar: t.calendar,
+      transit: t.transit,
+    };
+    const m = parseManifest(legacy);
+    expect(m.transitBuild).toBe(m.build);
+    expect(parseWorldManifest(legacy).tiles).toEqual(w.tiles);
+    const b = w.build as string;
+    const c = parseCurrent({
+      schema: 1,
+      build: b,
+      manifest: `v${b}/manifest.json`,
+    });
+    expect(c.world).toEqual(c.transit);
+    expect(c.world!.manifest).toBe(`v${b}/manifest.json`);
+  });
+
+  it("maps tiles to supertiles", () => {
+    expect(supertileOf("1301_13722")).toBe("325_3430");
+    expect(supertileOf("-1_-4")).toBe("-1_-1");
+    expect(supertileOf("-5_3")).toBe("-2_0");
   });
 
   it("parses transit JSON", () => {
-    expect(parseRoutes(text("transit/routes.json")).map((r) => r.mode)).toEqual(
-      ["metro", "rer"],
+    const routes = parseRoutes(text("transit/routes.json"));
+    expect(routes.map((r) => r.mode)).toEqual(["metro", "rer", "tram"]);
+    const stations = parseStations(text("transit/stations.json"));
+    expect(stations[0]!.name).toBe("Châtelet");
+    expect(stations.map((s) => stationModes(routes, s))).toEqual(
+      stations.map((s) => s.modes),
     );
-    expect(parseStations(text("transit/stations.json"))[0]!.name).toBe(
-      "Châtelet",
-    );
+  });
+
+  it("parses the search index and folds like the pipeline", () => {
+    const e = parseSearchIndex(text(world().search!));
+    expect(e.map((x) => x.kind)).toEqual([
+      "station",
+      "velib",
+      "landmark",
+      "street",
+    ]);
+    for (const [raw, key] of Object.entries(
+      expected["search/fold"] as Record<string, string>,
+    ))
+      expect(fold(raw)).toBe(key);
   });
 
   it("parses demand", () => {
@@ -202,15 +282,37 @@ describe("JSON fixtures", () => {
 
   it("rejects contract violations", () => {
     const m = text("manifest.json");
-    expect(() => parseManifest(m.replace('"schema":1', '"schema":2'))).toThrow(
-      /schema/,
-    );
+    const t = text("transit/manifest.json");
     expect(() =>
-      parseManifest(m.replace('"1301_13722":{', '"1302_13722":{')),
+      parseWorldManifest(m.replace('"schema":2', '"schema":3')),
+    ).toThrow(/schema/);
+    expect(() => parseWorldManifest(t)).toThrow(/layer/);
+    expect(() => parseTransitManifest(m)).toThrow(/layer/);
+    expect(() =>
+      parseWorldManifest(m.replace('"1301_13722":{', '"1302_13722":{')),
     ).toThrow(/area\.tiles/);
     expect(() =>
-      parseRoutes(text("transit/routes.json").replace('"rer"', '"tram"')),
+      parseWorldManifest(m.replace('"325_3430":{', '"325_3431":{')),
+    ).toThrow(/supertiles/);
+    expect(() =>
+      parseWorldManifest(m.replace('"yaw":0.25', '"yaw":7')),
+    ).toThrow(/yaw/);
+    expect(() =>
+      parseRoutes(text("transit/routes.json").replace('"rer"', '"bus"')),
     ).toThrow(/mode/);
+    expect(() =>
+      parseStations(
+        text("transit/stations.json").replace(
+          '["metro","rer"]',
+          '["rer","metro"]',
+        ),
+      ),
+    ).toThrow(/modes/);
+    expect(() =>
+      parseSearchIndex(
+        text("search/index.json").replace(',"ref":"IDFM:71264"', ""),
+      ),
+    ).toThrow(/ref/);
     expect(() =>
       parseVelibHistory({ schema: 1, fetched: 0, e: [[1, 0, 0, 0]] }),
     ).toThrow(/both deltas/);
@@ -221,10 +323,14 @@ describe("JSON fixtures", () => {
 });
 
 describe("tile GLBs", () => {
-  it.each(["lod0", "ground"] as const)(
-    "loads %s.glb with GLTFLoader",
-    async (kind) => {
-      const path = `tiles/1301_13722/${kind}.glb`;
+  it.each([
+    ["tiles/1301_13722/lod0.glb", "lod0", "1301_13722"],
+    ["tiles/1301_13722/ground.glb", "ground", "1301_13722"],
+    ["supertiles/325_3430/lod2.glb", "lod2", "325_3430"],
+    ["landmarks/tour-saint-jacques.glb", "landmark", "tour-saint-jacques"],
+  ] as [string, TileKind, string][])(
+    "loads %s with GLTFLoader",
+    async (path, kind, tile) => {
       const want = expected[path]!.groups as Record<
         string,
         {
@@ -235,7 +341,7 @@ describe("tile GLBs", () => {
           firstColor: number[];
         }
       >;
-      const { groups } = await parseTileGlb(bin(path), kind, "1301_13722");
+      const { groups } = await parseTileGlb(bin(path), kind, tile);
       expect([...groups.keys()]).toEqual(Object.keys(want));
       for (const [name, mesh] of groups) {
         const g = want[name]!;

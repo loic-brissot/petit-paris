@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from petit_paris.formats import FormatError, glb, live, manifest, movers, transit, velib
+from petit_paris.formats import FormatError, glb, live, manifest, movers, search, transit, velib
 from petit_paris.formats.fixtures import FIXTURES_DIR, build_fixtures
 
 EXPECTED = json.loads((FIXTURES_DIR / "expected.json").read_text())
@@ -161,18 +161,32 @@ def test_writer_validates() -> None:
 
 
 def test_json_fixtures() -> None:
-    m = manifest.load_manifest(fx("manifest.json"))
-    assert manifest.trips_path(m, "2026-12-08", 8) == "transit/2026-12-08/08.bin"
+    m = manifest.load_world_manifest(fx("manifest.json"))
+    t = manifest.load_transit_manifest(fx("transit/manifest.json"))
+    assert manifest.trips_path(t, "2026-12-08", 8) == "2026-12-08/08.bin"
     assert manifest.mover_routes_path(m, "walk", "1301_13722") == "movers/walk/1301_13722.bin"
     assert manifest.peds_path(m, "1301_13722") == "peds/1301_13722.bin"
     assert m["tiles"]["1301_13722"]["bytes"] == (
         EXPECTED["tiles/1301_13722/lod0.glb"]["byteLength"]
         + EXPECTED["tiles/1301_13722/ground.glb"]["byteLength"]
     )
-    assert manifest.load_current(fx("current.json"))["manifest"].endswith("/manifest.json")
+    assert (
+        m["supertiles"]["325_3430"]["bytes"]
+        == EXPECTED["supertiles/325_3430/lod2.glb"]["byteLength"]
+    )
+    assert [lm["glb"] for lm in m["landmarks"]] == ["landmarks/tour-saint-jacques.glb"]
+    c = manifest.load_current(fx("current.json"))
+    assert manifest.manifest_paths(c) == {
+        "world": f"world/v{m['build']}/manifest.json",
+        "transit": f"transit/v{t['build']}/manifest.json",
+    }
     routes = transit.load_routes(fx("transit/routes.json"))
-    assert [r["mode"] for r in routes] == ["metro", "rer"]
-    assert transit.load_stations(fx("transit/stations.json"))[0]["name"] == "Châtelet"
+    assert [r["mode"] for r in routes] == ["metro", "rer", "tram"]
+    stations = transit.load_stations(fx("transit/stations.json"))
+    assert stations[0]["name"] == "Châtelet"
+    assert [transit.station_modes(routes, s) for s in stations] == [s["modes"] for s in stations]
+    entries = search.load_index(fx(m["search"]))
+    assert [e["kind"] for e in entries] == list(search.KINDS)
     d = movers.load_demand(fx("movers/demand.json"))
     assert d["rates"]["car"]["weekday"][0][8] == 20.0
     assert d["hourPeriod"][8] == 1
@@ -187,25 +201,97 @@ def test_json_fixtures() -> None:
     assert w["current"]["weather_code"] == 61
 
 
-def test_json_rejects() -> None:
+def _legacy_manifest() -> dict:
+    """The schema-1 combined manifest that the fixtures' two layers make up."""
+    w = json.loads(fx("manifest.json"))
+    t = json.loads(fx("transit/manifest.json"))
+    for k in ("layer", "supertiles", "landmarks", "search"):
+        w.pop(k)
+    w["schema"] = 1
+    w["calendar"] = t["calendar"]
+    w["transit"] = t["transit"]
+    return w
+
+
+def test_legacy_schema_1() -> None:
+    legacy = _legacy_manifest()
+    blob = json.dumps(legacy).encode()
+    assert manifest.load_manifest(blob)["build"] == legacy["build"]
+    assert manifest.load_world_manifest(blob)["tiles"] == legacy["tiles"]
+    assert manifest.load_transit_manifest(blob)["transit"] == legacy["transit"]
+    b = legacy["build"]
+    c = manifest.load_current(
+        manifest.dump_current({"schema": 1, "build": b, "manifest": f"v{b}/manifest.json"})
+    )
+    assert manifest.manifest_paths(c) == {
+        "world": f"v{b}/manifest.json",
+        "transit": f"v{b}/manifest.json",
+    }
+
+
+def test_pointer() -> None:
+    paused = manifest.load_current(manifest.dump_pointer({"schema": 2, "paused": True}))
+    assert manifest.manifest_paths(paused) is None
+    with pytest.raises(FormatError, match="transit"):
+        manifest.dump_pointer({"schema": 2, "world": "2026-12-08T05-00Z-1a2b3c4"})  # type: ignore[typeddict-item]
+    with pytest.raises(FormatError, match="paused"):
+        manifest.load_current(b'{"schema":2,"paused":1}')
     with pytest.raises(FormatError, match="schema"):
-        manifest.load_manifest(fx("manifest.json").replace(b'"schema":1', b'"schema":2'))
+        manifest.load_current(b'{"schema":3}')
+
+
+def test_supertile_of() -> None:
+    assert manifest.supertile_of("1301_13722") == "325_3430"
+    assert manifest.supertile_of("-1_-4") == "-1_-1"
+    assert manifest.supertile_of("-5_3") == "-2_0"
+
+
+def test_fold() -> None:
+    for raw, key in EXPECTED["search/fold"].items():
+        assert search.fold(raw) == key
+
+
+def test_json_rejects() -> None:
+    world, tr = fx("manifest.json"), fx("transit/manifest.json")
+    with pytest.raises(FormatError, match="schema"):
+        manifest.load_world_manifest(world.replace(b'"schema":2', b'"schema":3'))
+    with pytest.raises(FormatError, match="layer"):
+        manifest.load_world_manifest(tr)
+    with pytest.raises(FormatError, match="layer"):
+        manifest.load_transit_manifest(world)
     with pytest.raises(FormatError, match=r"area\.tiles"):
-        manifest.load_manifest(fx("manifest.json").replace(b'"1301_13722":{', b'"1302_13722":{'))
+        manifest.load_world_manifest(world.replace(b'"1301_13722":{', b'"1302_13722":{'))
+    with pytest.raises(FormatError, match="supertiles"):
+        manifest.load_world_manifest(world.replace(b'"325_3430":{', b'"325_3431":{'))
+    with pytest.raises(FormatError, match="yaw"):
+        manifest.load_world_manifest(world.replace(b'"yaw":0.25', b'"yaw":7'))
     with pytest.raises(FormatError, match="mode"):
-        transit.load_routes(fx("transit/routes.json").replace(b'"rer"', b'"tram"'))
+        transit.load_routes(fx("transit/routes.json").replace(b'"rer"', b'"bus"'))
+    with pytest.raises(FormatError, match="modes"):
+        transit.load_stations(
+            fx("transit/stations.json").replace(b'["metro","rer"]', b'["rer","metro"]')
+        )
+    with pytest.raises(FormatError, match="ref"):
+        search.load_index(fx("search/index.json").replace(b',"ref":"IDFM:71264"', b""))
     with pytest.raises(FormatError, match="both deltas"):
         live.dump_velib_history(0, [[1, 0, 0, 0]])
     with pytest.raises(FormatError, match="3 items"):
         live.dump_velib_latest(0, 0, [[1, 2]])
 
 
-@pytest.mark.parametrize("kind", ["lod0", "ground"])
-def test_glb(kind: str) -> None:
-    path = f"tiles/1301_13722/{kind}.glb"
+GLBS = [
+    ("tiles/1301_13722/lod0.glb", "lod0", "1301_13722"),
+    ("tiles/1301_13722/ground.glb", "ground", "1301_13722"),
+    ("supertiles/325_3430/lod2.glb", "lod2", "325_3430"),
+    ("landmarks/tour-saint-jacques.glb", "landmark", "tour-saint-jacques"),
+]
+
+
+@pytest.mark.parametrize(("path", "kind", "tile"), GLBS)
+def test_glb(path: str, kind: str, tile: str) -> None:
     gltf, binary = glb.read_glb(fx(path))
     exp = EXPECTED[path]
-    groups = glb.validate_tile_gltf(gltf, kind, "1301_13722")
+    groups = glb.validate_tile_gltf(gltf, kind, tile)
     assert groups == list(exp["groups"])
     for node in gltf["nodes"]:
         prim = gltf["meshes"][node["mesh"]]["primitives"][0]

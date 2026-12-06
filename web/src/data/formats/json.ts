@@ -14,10 +14,13 @@ export type Json = Record<string, unknown>;
 export const fail = (path: string, msg: string): FormatError =>
   new FormatError(`${path}: ${msg}`);
 
-/** Parse text (or accept an already parsed value) and check `schema`. */
-export function root(input: unknown): Json {
+/** Parse text (or accept an already parsed value) and check `schema` is one of `schemas`. */
+export function root(
+  input: unknown,
+  schemas: readonly number[] = [SCHEMA],
+): Json {
   const o = obj(typeof input === "string" ? JSON.parse(input) : input, "$");
-  if (o.schema !== SCHEMA)
+  if (!schemas.includes(o.schema as number))
     throw fail("$.schema", `unsupported ${String(o.schema)}`);
   return o;
 }

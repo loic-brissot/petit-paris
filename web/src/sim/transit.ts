@@ -129,9 +129,9 @@ export class TransitSource implements SimSource {
   ): Promise<TransitSource> {
     const t = build.manifest.transit;
     const [routes, shapes, stations] = await Promise.all([
-      fetchJson(build.root + t.routes).then(parseRoutes),
-      fetchBin(build.root + t.shapes).then(readShapes),
-      fetchJson(build.root + t.stations).then(parseStations),
+      fetchJson(build.transitRoot + t.routes).then(parseRoutes),
+      fetchBin(build.transitRoot + t.shapes).then(readShapes),
+      fetchJson(build.transitRoot + t.stations).then(parseStations),
     ]);
     return new TransitSource(build, routes, shapes, stations, fetchBin);
   }
@@ -157,7 +157,9 @@ export class TransitSource implements SimSource {
 
   private fetch(key: string, day: string, hour: number): void {
     this.files.set(key, "loading");
-    this.fetchBin(this.build.root + tripsPath(this.build.manifest, day, hour))
+    this.fetchBin(
+      this.build.transitRoot + tripsPath(this.build.manifest, day, hour),
+    )
       .then((b) => this.files.set(key, { day, hour, trips: readTrips(b) }))
       .catch((e) => {
         console.warn(`[transit] ${key}:`, e);

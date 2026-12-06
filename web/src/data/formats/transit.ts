@@ -15,11 +15,15 @@ import {
 
 const COLOR_RE = /^#[0-9a-f]{6}$/;
 
+/** Route modes, in the order a station lists them (`Station.modes`). */
+export const TRANSIT_MODES = ["metro", "rer", "tram"] as const;
+export type TransitMode = (typeof TRANSIT_MODES)[number];
+
 export interface Route {
   id: string;
   short: string;
   long: string;
-  mode: "metro" | "rer";
+  mode: TransitMode;
   color: string;
   textColor: string;
 }
@@ -30,14 +34,22 @@ export interface Station {
   x: number;
   y: number;
   routes: number[];
+  /** Modes served, in `TRANSIT_MODES` order. Absent in builds before M2: use `stationModes`. */
+  modes?: TransitMode[];
 }
+
+/** Modes served by a station, in `TRANSIT_MODES` order. */
+export const stationModes = (routes: Route[], s: Station): TransitMode[] => {
+  const served = new Set(s.routes.map((r) => routes[r]?.mode));
+  return TRANSIT_MODES.filter((m) => served.has(m));
+};
 
 export function parseRoutes(input: unknown): Route[] {
   return arr(root(input).routes, "$.routes").map((r, k) => {
     const p = `$.routes[${k}]`;
     const o = obj(r, p);
     for (const key of ["id", "short", "long"]) str(o[key], `${p}.${key}`);
-    oneOf(o.mode, `${p}.mode`, ["metro", "rer"] as const);
+    oneOf(o.mode, `${p}.mode`, TRANSIT_MODES);
     str(o.color, `${p}.color`, COLOR_RE);
     str(o.textColor, `${p}.textColor`, COLOR_RE);
     return o as unknown as Route;
@@ -56,6 +68,14 @@ export function parseStations(input: unknown): Station[] {
       arr(o.routes, `${p}.routes`).map((r) => int(r, `${p}.routes[]`, 0)),
       `${p}.routes`,
     );
+    if (o.modes !== undefined) {
+      const ms = arr(o.modes, `${p}.modes`).map((m) =>
+        oneOf(m, `${p}.modes[]`, TRANSIT_MODES),
+      );
+      const canon = TRANSIT_MODES.filter((m) => ms.includes(m));
+      if (!ms.length || canon.join() !== ms.join())
+        throw fail(`${p}.modes`, "non-empty, unique, in metro|rer|tram order");
+    }
     return o as unknown as Station;
   });
 }

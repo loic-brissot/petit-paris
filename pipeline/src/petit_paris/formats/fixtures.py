@@ -19,11 +19,14 @@ from typing import Any
 
 import numpy as np
 
-from . import glb, live, manifest, movers, transit, velib
+from . import glb, live, manifest, movers, search, transit, velib
 
 FIXTURES_DIR = Path(__file__).resolve().parents[4] / "fixtures"
-BUILD = "2026-12-08T05-00Z-1a2b3c4"
+BUILD = "2026-12-08T05-00Z-1a2b3c4"  # world layer
+TRANSIT_BUILD = "2026-12-08T05-00Z-9f8e7d6"
 TILE = "1301_13722"
+SUPERTILE = manifest.supertile_of(TILE)  # 325_3430
+LANDMARK = "tour-saint-jacques"
 DAY = "2026-12-08"
 FETCHED = 1796735400  # 2026-12-08T13:10:00Z
 
@@ -55,18 +58,43 @@ ROUTES: list[transit.Route] = [
         "color": "#5291ce",
         "textColor": "#ffffff",
     },
+    {
+        "id": "IDFM:C01390",
+        "short": "T3a",
+        "long": "Pont du Garigliano - Porte de Vincennes",
+        "mode": "tram",
+        "color": "#ff7e2e",
+        "textColor": "#000000",
+    },
 ]
 
 STATIONS: list[transit.Station] = [
-    {"id": "IDFM:71264", "name": "Châtelet", "x": -180.25, "y": 245.5, "routes": [0, 1]},
+    {
+        "id": "IDFM:71264",
+        "name": "Châtelet",
+        "x": -180.25,
+        "y": 245.5,
+        "routes": [0, 1],
+        "modes": ["metro", "rer"],
+    },
     {
         "id": "IDFM:73794",
         "name": "Saint-Michel Notre-Dame",
         "x": -310.75,
         "y": -105.0,
         "routes": [1],
+        "modes": ["rer"],
+    },
+    {
+        "id": "IDFM:70143",
+        "name": "Porte de Versailles",
+        "x": -4810.5,
+        "y": -3120.0,
+        "routes": [2],
+        "modes": ["tram"],
     },
 ]
+assert all(s["modes"] == transit.station_modes(ROUTES, s) for s in STATIONS)
 
 
 def _shapes() -> transit.Shapes:
@@ -280,6 +308,37 @@ def _building_mesh() -> dict[str, np.ndarray]:
     )
 
 
+def _box(x0: float, x1: float, z0: float, z1: float, h: float, rgba: list[int]):
+    """Walls and a roof of a glTF-space box, base at Y = 0."""
+    return _mesh(
+        [
+            ([[x0, h, z0], [x1, h, z0], [x1, h, z1], [x0, h, z1]], [0, 1, 0], rgba),
+            ([[x0, 0, z1], [x1, 0, z1], [x1, h, z1], [x0, h, z1]], [0, 0, 1], rgba),
+            ([[x0, 0, z0], [x1, 0, z0], [x1, h, z0], [x0, h, z0]], [0, 0, -1], rgba),
+            ([[x1, 0, z0], [x1, 0, z1], [x1, h, z1], [x1, h, z0]], [1, 0, 0], rgba),
+            ([[x0, 0, z0], [x0, 0, z1], [x0, h, z1], [x0, h, z0]], [-1, 0, 0], rgba),
+        ]
+    )
+
+
+def _landmark_mesh() -> dict[str, np.ndarray]:
+    # Local space: 10 m × 10 m, 52 m tall, base centred on the origin.
+    return _box(-5.0, 5.0, -5.0, 5.0, 52.0, [200, 190, 160, 255])
+
+
+def _supertile_meshes() -> dict[str, dict[str, np.ndarray]]:
+    # One merged block, the landmark in place (world x -360..-350, y 240..250), flat ground.
+    x0, x1, z0, z1 = -2000.0, 0.0, 0.0, 2000.0
+    up = [0.0, 1.0, 0.0]
+    return {
+        "buildings": _box(-1250.0, -1230.0, 730.0, 750.0, 18.0, [222, 205, 170, 255]),
+        "landmarks": _box(-360.0, -350.0, -250.0, -240.0, 52.0, [200, 190, 160, 255]),
+        "ground": _mesh(
+            [([[x0, 0, z0], [x1, 0, z0], [x1, 0, z1], [x0, 0, z1]], up, [220, 198, 165, 255])]
+        ),
+    }
+
+
 def _ground_meshes() -> dict[str, dict[str, np.ndarray]]:
     x0, x1, z0, z1 = -1500.0, -1000.0, 500.0, 1000.0
     up = [0.0, 1.0, 0.0]
@@ -293,7 +352,9 @@ def _ground_meshes() -> dict[str, dict[str, np.ndarray]]:
     }
 
 
-def _build_glb(kind: str, meshes: dict[str, dict[str, np.ndarray]], quantize: bool) -> bytes:
+def _build_glb(
+    kind: str, meshes: dict[str, dict[str, np.ndarray]], quantize: bool, tile: str = TILE
+) -> bytes:
     """Write a GLB following docs/formats.md §3 (plain, or with KHR_mesh_quantization)."""
     buf = bytearray()
     views: list[dict[str, Any]] = []
@@ -380,7 +441,7 @@ def _build_glb(kind: str, meshes: dict[str, dict[str, np.ndarray]], quantize: bo
         "asset": {
             "version": "2.0",
             "generator": "petit-paris fixtures",
-            "extras": {"petitParis": {"schema": 1, "tile": TILE, "kind": kind}},
+            "extras": {"petitParis": {"schema": 1, _extras_key(kind): tile, "kind": kind}},
         },
         "scene": 0,
         "scenes": [{"nodes": list(range(len(nodes)))}],
@@ -397,10 +458,16 @@ def _build_glb(kind: str, meshes: dict[str, dict[str, np.ndarray]], quantize: bo
     return glb.write_glb(gltf, bytes(buf))
 
 
-def _expect_glb(kind: str, meshes: dict[str, dict[str, np.ndarray]]) -> dict[str, Any]:
+def _extras_key(kind: str) -> str:
+    return "landmark" if kind == "landmark" else "tile"
+
+
+def _expect_glb(
+    kind: str, meshes: dict[str, dict[str, np.ndarray]], tile: str = TILE
+) -> dict[str, Any]:
     return {
         "kind": kind,
-        "tile": TILE,
+        _extras_key(kind): tile,
         "groups": {
             name: {
                 "vertices": len(m["position"]),
@@ -456,6 +523,26 @@ def _expect_placement(p: velib.VelibPlacement) -> dict[str, Any]:
     return {"count": p.count, "ids": p.ids, "xy": _f32list(p.xy), "yaw": _f32list(p.yaw)}
 
 
+# --- search ------------------------------------------------------------------------------------
+
+SEARCH: list[search.Entry] = [
+    {"name": "Châtelet", "kind": "station", "x": -180.25, "y": 245.5, "ref": "IDFM:71264"},
+    {"name": "Hôtel de Ville", "kind": "velib", "x": -455.12, "y": 120.5, "ref": "213688169"},
+    {"name": "Tour Saint-Jacques", "kind": "landmark", "x": -355.0, "y": 245.0, "ref": LANDMARK},
+    {"name": "Rue de Rivoli", "kind": "street", "x": -1520.5, "y": 410.25, "width": 3050.0},
+]
+FOLD_CASES = [
+    "Châtelet",
+    "Saint-Germain-l'Auxerrois",
+    "Sacré-Cœur",
+    "  Rue  d’Aboukir ",
+    "Place de l'Hôtel-de-Ville – Esplanade de la Libération",
+    "ÆON Straße",
+    "Pont Neuf (1607)",
+    "ÉGLISE SAINT-EUSTACHE",
+]
+
+
 # --- assembly ------------------------------------------------------------------------------------
 
 
@@ -493,29 +580,49 @@ def build_fixtures() -> dict[str, bytes]:
     expected[f"tiles/{TILE}/lod0.glb"] = _expect_glb("lod0", building)
     expected[f"tiles/{TILE}/ground.glb"] = _expect_glb("ground", ground)
 
+    supertile = _supertile_meshes()
+    st_path = f"supertiles/{SUPERTILE}/lod2.glb"
+    files[st_path] = _build_glb("lod2", supertile, quantize=False, tile=SUPERTILE)
+    expected[st_path] = _expect_glb("lod2", supertile, SUPERTILE)
+    landmark = {"landmarks": _landmark_mesh()}
+    lm_path = f"landmarks/{LANDMARK}.glb"
+    files[lm_path] = _build_glb("landmark", landmark, quantize=True, tile=LANDMARK)
+    expected[lm_path] = _expect_glb("landmark", landmark, LANDMARK)
+
+    files[search.SEARCH_PATH] = search.dump_index(SEARCH)
+    expected["search/fold"] = {c: search.fold(c) for c in FOLD_CASES}
+
     tile_bytes = len(files[f"tiles/{TILE}/lod0.glb"]) + len(files[f"tiles/{TILE}/ground.glb"])
-    files["manifest.json"] = manifest.dump_manifest(
+    files["manifest.json"] = manifest.dump_world_manifest(
         {
-            "schema": 1,
+            "schema": 2,
+            "layer": "world",
             "build": BUILD,
-            "area": {"name": "fixtures", "tiles": [TILE]},
+            "area": {
+                "name": "fixtures",
+                "tiles": [TILE],
+                "bounds": [-1500.0, -1000.0, -1000.0, -500.0],
+            },
             "waterZ": -4.0,
-            "sources": [
-                {"id": "apur-emprise-batie", "fetched": DAY, "licence": "ODbL-1.0"},
-                {"id": "idfm-gtfs", "fetched": DAY, "licence": "ODbL-1.0"},
-            ],
-            "calendar": {DAY: "weekday"},
+            "sources": [{"id": "apur-emprise-batie", "fetched": DAY, "licence": "ODbL-1.0"}],
             "tiles": {
                 TILE: {"buildings": ["lod0.glb"], "ground": "ground.glb", "bytes": tile_bytes}
             },
-            "transit": {
-                "serviceDays": [DAY],
-                "routes": "transit/routes.json",
-                "shapes": "transit/shapes.bin",
-                "stations": "transit/stations.json",
-                "trips": "transit/{serviceDay}/{HH}.bin",
-                "tripHours": {DAY: [8, 25]},
-            },
+            "supertiles": {SUPERTILE: {"lod2": "lod2.glb", "bytes": len(files[st_path])}},
+            "landmarks": [
+                {
+                    "id": LANDMARK,
+                    "name": "Tour Saint-Jacques",
+                    "glb": lm_path,
+                    "footprint": "apur:75104000AB0012",
+                    "x": -355.0,
+                    "y": 245.0,
+                    "z": 0.0,
+                    "yaw": 0.25,
+                    "scale": 1.0,
+                }
+            ],
+            "search": search.SEARCH_PATH,
             "movers": {
                 "modes": list(movers.MODES),
                 "routes": "movers/{mode}/{tile}.bin",
@@ -524,8 +631,25 @@ def build_fixtures() -> dict[str, bytes]:
             },
         }
     )
-    files["current.json"] = manifest.dump_current(
-        {"schema": 1, "build": BUILD, "manifest": f"v{BUILD}/manifest.json"}
+    files["transit/manifest.json"] = manifest.dump_transit_manifest(
+        {
+            "schema": 2,
+            "layer": "transit",
+            "build": TRANSIT_BUILD,
+            "sources": [{"id": "idfm-gtfs", "fetched": DAY, "licence": "ODbL-1.0"}],
+            "calendar": {DAY: "weekday"},
+            "transit": {
+                "serviceDays": [DAY],
+                "routes": "routes.json",
+                "shapes": "shapes.bin",
+                "stations": "stations.json",
+                "trips": "{serviceDay}/{HH}.bin",
+                "tripHours": {DAY: [8, 25]},
+            },
+        }
+    )
+    files["current.json"] = manifest.dump_pointer(
+        {"schema": 2, "world": BUILD, "transit": TRANSIT_BUILD}
     )
 
     files["live/velib/stations.json"] = live.dump_velib_stations(FETCHED - 1800, VELIB_STATIONS)

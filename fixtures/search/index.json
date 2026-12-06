@@ -1,0 +1,1 @@
+{"schema":1,"entries":[{"name":"Châtelet","kind":"station","x":-180.25,"y":245.5,"ref":"IDFM:71264"},{"name":"Hôtel de Ville","kind":"velib","x":-455.12,"y":120.5,"ref":"213688169"},{"name":"Tour Saint-Jacques","kind":"landmark","x":-355.0,"y":245.0,"ref":"tour-saint-jacques"},{"name":"Rue de Rivoli","kind":"street","x":-1520.5,"y":410.25,"width":3050.0}]}

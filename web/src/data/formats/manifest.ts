@@ -1,4 +1,4 @@
-// assets/current.json and assets/v{build}/manifest.json (docs/formats.md §2).
+// assets/current.json and the world / transit manifests (docs/formats.md §2).
 
 import {
   BUILD_RE,
@@ -12,6 +12,7 @@ import {
   num,
   obj,
   oneOf,
+  type Json,
   root,
   str,
   strictlyAscending,
@@ -22,11 +23,34 @@ export const DEFAULT_WATER_Z = -4;
 export const MODES = ["car", "bike", "walk"] as const;
 export type Mode = (typeof MODES)[number];
 
-export interface Current {
-  schema: 1;
+export const LAYERS = ["world", "transit"] as const;
+export type Layer = (typeof LAYERS)[number];
+export const LANDMARK_RE = /^[a-z0-9][a-z0-9-]*$/;
+/** Tiles per supertile side. */
+export const SUPERTILE = 4;
+
+/** One layer's live build: its id and its manifest path, relative to `assets/`. */
+export interface LayerRef {
   build: string;
   manifest: string;
 }
+
+/**
+ * `assets/current.json`, normalized. Schema 2 names a world and a transit build; schema 1 (legacy)
+ * names one combined build, which serves as both layers. `paused`: the kill switch fired, show the
+ * poster; the layers may then be absent.
+ */
+export interface Pointer {
+  schema: 1 | 2;
+  paused: boolean;
+  world?: LayerRef;
+  transit?: LayerRef;
+}
+
+export const worldManifestPath = (build: string): string =>
+  `world/v${build}/manifest.json`;
+export const transitManifestPath = (build: string): string =>
+  `transit/v${build}/manifest.json`;
 
 export interface Source {
   id: string;
@@ -40,45 +64,122 @@ export interface TileEntry {
   bytes: number;
 }
 
-export interface Manifest {
-  schema: 1;
+/** `supertiles/{id}/…`: the LOD2 mesh of a 4 × 4 block of tiles. */
+export interface SupertileEntry {
+  lod2: string | null;
+  bytes: number;
+}
+
+/** A hero landmark GLB, placed by the client (docs/formats.md §2.3). */
+export interface Landmark {
+  id: string;
+  name: string;
+  /** Relative to the world build. */
+  glb: string;
+  /** Apur footprint id the model stands on, if any. */
+  footprint: string | null;
+  x: number;
+  y: number;
+  z: number;
+  /** Radians in [0, 2π), CCW from +x seen from above. */
+  yaw: number;
+  scale: number;
+}
+
+export interface Movers {
+  modes: Mode[];
+  routes: string;
+  demand: string;
+  peds: string;
+}
+
+export interface Transit {
+  serviceDays: string[];
+  routes: string;
+  shapes: string;
+  stations: string;
+  trips: string;
+  tripHours: Record<string, number[]>;
+}
+
+export interface WorldManifest {
+  schema: number;
   build: string;
-  area: { name: string; tiles: string[] };
+  area: {
+    name: string;
+    tiles: string[];
+    /** World `[xmin, ymin, xmax, ymax]` of the area polygon. Absent: use the tiles' extent. */
+    bounds?: [number, number, number, number];
+  };
   /** Height of the water surface (m, ≤ 0). Absent in builds before M1.1: use `DEFAULT_WATER_Z`. */
   waterZ?: number;
   sources: Source[];
-  calendar: Record<string, DayType>;
   tiles: Record<string, TileEntry>;
-  transit: {
-    serviceDays: string[];
-    routes: string;
-    shapes: string;
-    stations: string;
-    trips: string;
-    tripHours: Record<string, number[]>;
-  };
-  movers: { modes: Mode[]; routes: string; demand: string; peds: string };
+  /** Absent: no LOD2. */
+  supertiles?: Record<string, SupertileEntry>;
+  landmarks?: Landmark[];
+  /** Path of `search/index.json`. Absent: no local search index. */
+  search?: string;
+  movers: Movers;
 }
 
-export function parseCurrent(input: unknown): Current {
-  const o = root(input);
-  const build = str(o.build, "$.build", BUILD_RE);
-  if (str(o.manifest, "$.manifest") !== `v${build}/manifest.json`) {
-    throw fail("$.manifest", "must be v{build}/manifest.json");
+export interface TransitManifest {
+  schema: number;
+  build: string;
+  sources: Source[];
+  calendar: Record<string, DayType>;
+  transit: Transit;
+}
+
+/**
+ * Both layers seen as one manifest (what the client passes around). `build` is the world build;
+ * `transitBuild` the transit one. `sources` is the union.
+ */
+export interface Manifest extends WorldManifest {
+  transitBuild: string;
+  calendar: Record<string, DayType>;
+  transit: Transit;
+}
+
+export function parseCurrent(input: unknown): Pointer {
+  const o = root(input, [1, 2]);
+  if (o.schema === 1) {
+    const build = str(o.build, "$.build", BUILD_RE);
+    const manifest = str(o.manifest, "$.manifest");
+    if (manifest !== `v${build}/manifest.json`) {
+      throw fail("$.manifest", "must be v{build}/manifest.json");
+    }
+    const ref = { build, manifest };
+    return { schema: 1, paused: false, world: ref, transit: ref };
   }
-  return o as unknown as Current;
+  const paused = o.paused ?? false;
+  if (typeof paused !== "boolean") throw fail("$.paused", "expected boolean");
+  const p: Pointer = { schema: 2, paused };
+  if (o.world !== undefined || !paused) {
+    const build = str(o.world, "$.world", BUILD_RE);
+    p.world = { build, manifest: worldManifestPath(build) };
+  }
+  if (o.transit !== undefined || !paused) {
+    const build = str(o.transit, "$.transit", BUILD_RE);
+    p.transit = { build, manifest: transitManifestPath(build) };
+  }
+  return p;
 }
 
-export function parseManifest(input: unknown): Manifest {
-  const o = root(input);
+/** Supertile id `{⌊i/4⌋}_{⌊j/4⌋}` of a tile id. */
+export function supertileOf(tile: string): string {
+  const [i, j] = tile.split("_").map(Number) as [number, number];
+  return `${Math.floor(i / SUPERTILE)}_${Math.floor(j / SUPERTILE)}`;
+}
+
+function layerOf(o: Json, layer: Layer): void {
+  if (o.schema === 2 && o.layer !== layer) {
+    throw fail("$.layer", `expected ${layer}, got ${String(o.layer)}`);
+  }
   str(o.build, "$.build", BUILD_RE);
-  const area = obj(o.area, "$.area");
-  str(area.name, "$.area.name");
-  if (o.waterZ !== undefined && num(o.waterZ, "$.waterZ") > 0)
-    throw fail("$.waterZ", "must be <= 0");
-  const areaTiles = arr(area.tiles, "$.area.tiles").map((t, k) =>
-    str(t, `$.area.tiles[${k}]`, TILE_RE),
-  );
+}
+
+function sources(o: Json): void {
   arr(o.sources, "$.sources").forEach((s, k) => {
     const p = `$.sources[${k}]`;
     const so = obj(s, p);
@@ -86,11 +187,27 @@ export function parseManifest(input: unknown): Manifest {
     str(so.fetched, `${p}.fetched`, DATE_RE);
     str(so.licence, `${p}.licence`);
   });
-  const calendar = obj(o.calendar, "$.calendar");
-  for (const [day, dt] of Object.entries(calendar)) {
-    str(day, "$.calendar key", DATE_RE);
-    oneOf(dt, `$.calendar.${day}`, DAY_TYPES);
+}
+
+/** A schema-2 world manifest, or a schema-1 combined one read as its world part. */
+export function parseWorldManifest(input: unknown): WorldManifest {
+  const o = root(input, [1, 2]);
+  layerOf(o, "world");
+  const area = obj(o.area, "$.area");
+  str(area.name, "$.area.name");
+  if (area.bounds !== undefined) {
+    const b = arr(area.bounds, "$.area.bounds", 4).map((v) =>
+      num(v, "$.area.bounds[]"),
+    );
+    if (!(b[0]! < b[2]! && b[1]! < b[3]!))
+      throw fail("$.area.bounds", "min must be < max");
   }
+  if (o.waterZ !== undefined && num(o.waterZ, "$.waterZ") > 0)
+    throw fail("$.waterZ", "must be <= 0");
+  const areaTiles = arr(area.tiles, "$.area.tiles").map((t, k) =>
+    str(t, `$.area.tiles[${k}]`, TILE_RE),
+  );
+  sources(o);
   const tiles = obj(o.tiles, "$.tiles");
   const keys = Object.keys(tiles).sort();
   if (keys.join() !== [...areaTiles].sort().join()) {
@@ -105,6 +222,59 @@ export function parseManifest(input: unknown): Manifest {
     if (!("ground" in eo)) throw fail(`${p}.ground`, "missing");
     if (eo.ground !== null) str(eo.ground, `${p}.ground`);
     int(eo.bytes, `${p}.bytes`, 0);
+  }
+  if (o.supertiles !== undefined) {
+    const sts = obj(o.supertiles, "$.supertiles");
+    const want = [...new Set(areaTiles.map(supertileOf))].sort().join();
+    if (Object.keys(sts).sort().join() !== want)
+      throw fail("$.supertiles", "keys must be the supertiles of area.tiles");
+    for (const [sid, e] of Object.entries(sts)) {
+      const p = `$.supertiles.${sid}`;
+      const eo = obj(e, p);
+      if (!("lod2" in eo)) throw fail(`${p}.lod2`, "missing");
+      if (eo.lod2 !== null) str(eo.lod2, `${p}.lod2`);
+      int(eo.bytes, `${p}.bytes`, 0);
+    }
+  }
+  if (o.landmarks !== undefined) {
+    const seen = new Set<string>();
+    arr(o.landmarks, "$.landmarks").forEach((lm, k) => {
+      const p = `$.landmarks[${k}]`;
+      const lo = obj(lm, p);
+      const id = str(lo.id, `${p}.id`, LANDMARK_RE);
+      if (seen.has(id)) throw fail(`${p}.id`, `duplicate ${id}`);
+      seen.add(id);
+      str(lo.name, `${p}.name`);
+      str(lo.glb, `${p}.glb`);
+      if (!("footprint" in lo)) throw fail(`${p}.footprint`, "missing");
+      if (lo.footprint !== null) str(lo.footprint, `${p}.footprint`);
+      for (const key of ["x", "y", "z"]) num(lo[key], `${p}.${key}`);
+      const yaw = num(lo.yaw, `${p}.yaw`);
+      if (!(yaw >= 0 && yaw < 2 * Math.PI))
+        throw fail(`${p}.yaw`, "must be in [0, 2π)");
+      if (num(lo.scale, `${p}.scale`) <= 0)
+        throw fail(`${p}.scale`, "must be > 0");
+    });
+  }
+  if (o.search !== undefined) str(o.search, "$.search");
+  const mv = obj(o.movers, "$.movers");
+  arr(mv.modes, "$.movers.modes").forEach((m, k) =>
+    oneOf(m, `$.movers.modes[${k}]`, MODES),
+  );
+  for (const key of ["routes", "demand", "peds"])
+    str(mv[key], `$.movers.${key}`);
+  return o as unknown as WorldManifest;
+}
+
+/** A schema-2 transit manifest, or a schema-1 combined one read as its transit part. */
+export function parseTransitManifest(input: unknown): TransitManifest {
+  const o = root(input, [1, 2]);
+  layerOf(o, "transit");
+  sources(o);
+  const calendar = obj(o.calendar, "$.calendar");
+  for (const [day, dt] of Object.entries(calendar)) {
+    str(day, "$.calendar key", DATE_RE);
+    oneOf(dt, `$.calendar.${day}`, DAY_TYPES);
   }
   const tr = obj(o.transit, "$.transit");
   const days = arr(tr.serviceDays, "$.transit.serviceDays").map((d, k) =>
@@ -127,17 +297,35 @@ export function parseManifest(input: unknown): Manifest {
       p,
     );
   }
-  const mv = obj(o.movers, "$.movers");
-  arr(mv.modes, "$.movers.modes").forEach((m, k) =>
-    oneOf(m, `$.movers.modes[${k}]`, MODES),
-  );
-  for (const key of ["routes", "demand", "peds"])
-    str(mv[key], `$.movers.${key}`);
-  return o as unknown as Manifest;
+  return o as unknown as TransitManifest;
+}
+
+/** The client's combined view of a world and a transit manifest. */
+export function mergeManifests(
+  world: WorldManifest,
+  transit: TransitManifest,
+): Manifest {
+  const ids = new Set(world.sources.map((s) => s.id));
+  return {
+    ...world,
+    transitBuild: transit.build,
+    sources: [
+      ...world.sources,
+      ...transit.sources.filter((s) => !ids.has(s.id)),
+    ],
+    calendar: transit.calendar,
+    transit: transit.transit,
+  };
+}
+
+/** A schema-1 combined manifest (legacy), as the merged view. */
+export function parseManifest(input: unknown): Manifest {
+  const o = root(input, [1]);
+  return mergeManifests(parseWorldManifest(o), parseTransitManifest(o));
 }
 
 export const tripsPath = (
-  m: Manifest,
+  m: Pick<TransitManifest, "transit">,
   serviceDay: string,
   hour: number,
 ): string =>
@@ -146,16 +334,21 @@ export const tripsPath = (
     .replace("{HH}", String(hour).padStart(2, "0"));
 
 export const moverRoutesPath = (
-  m: Manifest,
+  m: Pick<WorldManifest, "movers">,
   mode: Mode,
   tile: string,
 ): string => m.movers.routes.replace("{mode}", mode).replace("{tile}", tile);
 
-export const pedsPath = (m: Manifest, tile: string): string =>
-  m.movers.peds.replace("{tile}", tile);
+export const pedsPath = (
+  m: Pick<WorldManifest, "movers">,
+  tile: string,
+): string => m.movers.peds.replace("{tile}", tile);
 
 /** Day type of a service day: the manifest calendar, else Mon–Fri / Sat / Sun without holidays. */
-export function dayTypeOf(m: Manifest, serviceDay: string): DayType {
+export function dayTypeOf(
+  m: Pick<TransitManifest, "calendar">,
+  serviceDay: string,
+): DayType {
   const known = m.calendar[serviceDay];
   if (known) return known;
   const dow = new Date(`${serviceDay}T12:00:00Z`).getUTCDay();

@@ -1,1 +1,1 @@
-{"schema":1,"stations":[{"id":"IDFM:71264","name":"Châtelet","x":-180.25,"y":245.5,"routes":[0,1]},{"id":"IDFM:73794","name":"Saint-Michel Notre-Dame","x":-310.75,"y":-105.0,"routes":[1]}]}
+{"schema":1,"stations":[{"id":"IDFM:71264","name":"Châtelet","x":-180.25,"y":245.5,"routes":[0,1],"modes":["metro","rer"]},{"id":"IDFM:73794","name":"Saint-Michel Notre-Dame","x":-310.75,"y":-105.0,"routes":[1],"modes":["rer"]},{"id":"IDFM:70143","name":"Porte de Versailles","x":-4810.5,"y":-3120.0,"routes":[2],"modes":["tram"]}]}

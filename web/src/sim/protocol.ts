@@ -6,6 +6,7 @@ import type { FrameRequest, InspectInfo } from "./sim";
 
 export interface BuildInfo {
   root: string;
+  transitRoot: string;
   liveRoot: string;
   liveFallback?: string;
   manifest: Manifest;

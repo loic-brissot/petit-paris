@@ -11,7 +11,13 @@ from typing import Any
 
 from ._json import FormatError
 
-GROUPS = {"lod": ("buildings",), "ground": ("ground", "water", "trees")}
+# Groups allowed per file family (docs/formats.md §3). `landmarks` is optional everywhere.
+GROUPS = {
+    "lod": ("buildings", "landmarks"),
+    "lod2": ("buildings", "landmarks", "ground", "water"),
+    "ground": ("ground", "water", "trees"),
+    "landmark": ("landmarks",),
+}
 ALLOWED_EXTENSIONS = {"EXT_meshopt_compression", "KHR_mesh_quantization"}
 ATTRIBUTES = {"POSITION", "NORMAL", "COLOR_0"}
 _GLB_MAGIC, _JSON, _BIN = 0x46546C67, 0x4E4F534A, 0x004E4942
@@ -48,13 +54,24 @@ def read_glb(data: bytes) -> tuple[dict[str, Any], bytes]:
     return gltf, binary
 
 
+def family_of(kind: str) -> str:
+    """`lod0`, `lod1` → lod; `lod2` (supertiles), `ground`, `landmark` are their own family."""
+    if kind in ("lod2", "ground", "landmark"):
+        return kind
+    if kind.startswith("lod") and kind[3:].isdigit():
+        return "lod"
+    raise FormatError(f"unknown GLB kind {kind!r}")
+
+
 def validate_tile_gltf(gltf: dict[str, Any], kind: str, tile: str) -> list[str]:
-    """Check §3 conventions. `kind` is lod0, lod1, … or ground. Returns the groups present."""
-    family = "ground" if kind == "ground" else "lod"
+    """Check §3 conventions. `kind` is lod0, lod1, lod2, ground or landmark; `tile` is the tile id,
+    the supertile id (lod2) or the landmark id (landmark). Returns the groups present."""
+    family = family_of(kind)
     if gltf.get("asset", {}).get("version") != "2.0":
         raise FormatError("asset.version must be 2.0")
     extras = gltf["asset"].get("extras", {}).get("petitParis")
-    if extras != {"schema": 1, "tile": tile, "kind": kind}:
+    key = "landmark" if kind == "landmark" else "tile"
+    if extras != {"schema": 1, key: tile, "kind": kind}:
         raise FormatError(f"asset.extras.petitParis mismatch: {extras!r}")
     used = set(gltf.get("extensionsUsed", []))
     if not used <= ALLOWED_EXTENSIONS or set(gltf.get("extensionsRequired", [])) != used:
