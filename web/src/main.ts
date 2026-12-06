@@ -16,6 +16,7 @@ import {
   TIERS,
   type Tier,
 } from "./render/quality";
+import { BUDGETS, BudgetGovernor, mark } from "./render/budget";
 import { setXray, tileMaterial } from "./render/materials";
 import { TransitLayer } from "./render/transit";
 import { OVERRIDES, Sky, weatherLook } from "./render/sky";
@@ -23,7 +24,7 @@ import { VelibLayer } from "./render/velib";
 import { Movers } from "./render/movers";
 import { World } from "./render/world";
 import { SimHost } from "./sim/host";
-import { PerfOverlay } from "./ui/perf";
+import { PerfOverlay, transferredBytes } from "./ui/perf";
 import { initialLang, UI } from "./ui/ui";
 
 const lang = initialLang();
@@ -61,7 +62,32 @@ async function boot(): Promise<void> {
     z: c.z,
     width: Math.min(3000, Math.max(size.x, size.z) * 0.9),
   });
-  world.onFrame.add(() => tiles.update(world.rig.camera));
+  // Start fetching tiles now, not at the first animation frame (which a background tab delays).
+  world.rig.update(0);
+  world.rig.camera.updateMatrixWorld();
+  tiles.update(world.rig.camera);
+
+  // Budgets: the governor pulls the near-LOD distance in while triangles / draw calls run over.
+  const governor = new BudgetGovernor(world.settings.lodNear);
+  world.onFrame.add((dt) => {
+    const info = world.renderer.info.render; // last frame's stats
+    tiles.lodNear = governor.sample(info.triangles, info.calls, dt);
+    tiles.update(world.rig.camera);
+  });
+  // First frame with the initial tiles on screen (budget: ≤ 4 s on fast 4G).
+  let firstFrame: number | null = null;
+  let tilesReady: number | null = null;
+  void tiles.ready.then(() => {
+    tilesReady = performance.now();
+    performance.mark("pp:tiles-ready");
+  });
+  void tiles.ready.then(() =>
+    requestAnimationFrame(() => {
+      firstFrame = performance.now();
+      performance.mark("pp:first-frame");
+      console.info(`[perf] first frame ${(firstFrame / 1000).toFixed(2)} s`);
+    }),
+  );
 
   // Movers: the worker computes every transform for the sim time; we copy them into instances.
   const sim = new SimHost(build, config.debug);
@@ -142,7 +168,7 @@ async function boot(): Promise<void> {
   const setQuality = (c: QualityChoice) => {
     auto = c === "auto";
     world.setTier(auto ? guessTier(gpu) : (c as Tier));
-    tiles.lodNear = world.settings.lodNear;
+    governor.setTier(world.settings.lodNear);
   };
   const ui = new UI(lang, {
     world,
@@ -166,7 +192,22 @@ async function boot(): Promise<void> {
       dpr: () => world.renderer.getPixelRatio(),
       extra: () => {
         const s = tiles.getStats();
+        const info = world.renderer.info.render;
+        const mb = transferredBytes() / 1e6;
         return {
+          budgets: [
+            `tris ${mark(info.triangles, BUDGETS.triangles)}`,
+            `calls ${mark(info.calls, BUDGETS.drawCalls)}`,
+            `MB ${mark(mb, BUDGETS.transferMB)}`,
+            firstFrame === null
+              ? "first …"
+              : `first ${mark(firstFrame, BUDGETS.firstFrameMs)}`,
+          ].join(" "),
+          "first frame":
+            firstFrame === null
+              ? "…"
+              : `${(firstFrame / 1000).toFixed(2)} s (tiles ${((tilesReady ?? 0) / 1000).toFixed(2)} s)`,
+          "lod near": `${Math.round(governor.lodNear)} m`,
           tiles: `${s.loaded} files, ${s.pending} pending`,
           "tile MB": (s.bytes / 1e6).toFixed(2),
           instances: Object.entries(movers.counts())
@@ -196,7 +237,7 @@ async function boot(): Promise<void> {
           `[quality] probe median ${probe.median().toFixed(1)} ms → ${down}`,
         );
         world.setTier(down);
-        tiles.lodNear = world.settings.lodNear;
+        governor.setTier(world.settings.lodNear);
       }
     };
     world.onFrame.add(sample);
