@@ -12,6 +12,21 @@ the near-LOD distance and a ✓/✗ per budget.
 | Draw calls           | ≤ 120                                                            | Shared materials per group, instanced movers / stations / lights; same governor                 |
 | Instances            | cars 1 500, bikes 800, Vélib' 600, pedestrians 2 500, trains all | Worker layer caps (`sim/layout.ts`), nearest tiles first                                        |
 
+## Figure LOD (pedestrians, bikes, Vélib')
+
+Figure layers draw three levels, split every sim frame by distance to the view target (`render/movers.ts`):
+
+| Level | Where                                              | Mesh                                    | Cap                |
+| ----- | -------------------------------------------------- | --------------------------------------- | ------------------ |
+| Near  | within 250 m × (governor `lodNear` / tier setting) | toy figure, 185–300 triangles, animated | 1 200 (all layers) |
+| Low   | out to 0.6 × `lodNear`                             | one 12-triangle box                     | 4 000 per layer    |
+| Far   | beyond                                             | point sprite, 1.5–7 px                  | none               |
+
+The walk and pedal cycles are in the vertex shader (limb weight and pivot per vertex, phase from the
+instance id), with no skinning. When the nearest 1 200 are crowded, the radius shrinks to the nearest
+ones. `?perf` shows "figures n/low/far" and "figure radius". Worst case 1 200 × 300 + 6 000 × 12 ≈ 430 k
+triangles; the governor keeps it in budget by pulling `lodNear`, and with it the figure radius, in.
+
 ## Measured on the real build (`2026-12-06T06-43Z-7a92f37`, medium tier, desktop)
 
 Deployed site: first frame 1.58 s (tiles ready 1.17 s), 1.87 MB transferred for the initial view, worker SAB.

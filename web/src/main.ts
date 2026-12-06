@@ -79,6 +79,7 @@ async function boot(): Promise<void> {
     const info = world.renderer.info.render; // last frame's stats
     tiles.lodNear = governor.sample(info.triangles, info.calls, dt);
     tiles.update(world.rig.camera);
+    movers.setFocus(world.rig.target, governor.lodNear, world.settings.lodNear);
   });
   // First frame with the initial tiles on screen (budget: ≤ 4 s on fast 4G).
   let firstFrame: number | null = null;
@@ -219,6 +220,8 @@ async function boot(): Promise<void> {
           instances: Object.entries(movers.counts())
             .map(([k, n]) => `${k} ${n}`)
             .join(" "),
+          "figures n/low/far": movers.levelCounts(),
+          "figure radius": `${Math.round(movers.nearRadius)} m`,
           worker: `${sim.shared ? "SAB" : "transfer"}`,
           "vélib age": velibAge(sim.status.get("velibFetched")),
           "sim time": new Date(clock.now()).toISOString().slice(11, 19) + "Z",
