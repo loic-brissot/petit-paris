@@ -103,8 +103,8 @@ All `.bin` files share one container layout:
 - `assets/v{build}/…` is immutable (`Cache-Control: public, max-age=31536000, immutable`). Every path in
   the manifest is relative to `assets/v{build}/`.
 - `assets/current.json` and `live/…` are short-lived (CloudFront TTL 30 s).
-- `.bin` and `.json` may be served with `Content-Encoding: br|gzip` (see M1-PLAN §9); the bytes in this
-  file are the decoded bytes.
+- `.bin`, `.glb` and `.json` may be served with `Content-Encoding: br|gzip` (see M1-PLAN §9); the bytes in
+  this file are the decoded bytes. `TileEntry.bytes` counts decoded GLB bytes.
 
 ## 2. Build pointer and manifest
 

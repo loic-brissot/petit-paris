@@ -102,4 +102,12 @@ def run(
             .to_pandas()
         )
         bake_pedestrians(ctx, roads, stations)
+    from .manifest import write_manifest
+
+    try:
+        write_manifest(ctx)
+    except (SystemExit, FileNotFoundError) as e:
+        if set(stages) >= set(STAGES):
+            raise
+        log.warning("no manifest yet (partial bake): %s", e)
     return ctx
