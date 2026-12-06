@@ -76,8 +76,13 @@ Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
   - `transit.yml`: daily at 05:00.
   - The publish step prunes each layer on its own, never the live one.
 - **P8 Supertiles:** the LOD2 bake (§3), with a per-supertile budget test (≤ 400 kB, ≤ 60 k triangles).
-- **P9 Transit city-wide + tram:** `route_type 0` with a stop in Paris. The tunnel/portal detection
-  and the shape/OSM alignment check run on every line. Line colours come from GTFS `route_color`.
+- **P9 Transit city-wide + tram:** `route_type 0` with a stop in Paris (a stop inside one of the
+  area's tiles). The tunnel/portal detection and the shape/OSM alignment check run on every line
+  (trams against OSM `railway=tram` ways, read from the area's OSM clip). Line colours come from
+  GTFS `route_color`. The bake logs the M1 timetable test per line (worst error, seconds).
+  Measured on the 2026-12-06 feed over the Paris bbox: 26 routes, 131 k trips over 9 days, 69 MB
+  decoded (14 MB brotli as published), 19 s bake; every line within 0.1 m alignment median and 0 s
+  timetable error.
 - **P10 Movers city-wide:** the city graph, every counter, IPF calibration at scale, ZTL and access
   rules (M1.1 F4), the 1 : 2 : 10 rule, and Vélib' placement for all 1 525 stations. Check that
   calibration error stays as good as the slice's.
