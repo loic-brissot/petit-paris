@@ -80,7 +80,8 @@ Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
   area's tiles). The tunnel/portal detection and the shape/OSM alignment check run on every line
   (trams against OSM `railway=tram` ways, read from the area's OSM clip). Line colours come from
   GTFS `route_color`. The bake logs the M1 timetable test per line (worst error, seconds).
-  Measured on the 2026-12-06 feed over the Paris bbox: 26 routes, 131 k trips over 9 days, 69 MB
+  Measured on the 2026-12-06 feed over the Paris bbox (777 tiles, which also pull in T1 at Noisy;
+  the commune tile set should drop it): 26 routes, 131 k trips over 9 days, 69 MB
   decoded (14 MB brotli as published), 19 s bake; every line within 0.1 m alignment median and 0 s
   timetable error.
 - **P10 Movers city-wide:** the city graph, every counter, IPF calibration at scale, ZTL and access
