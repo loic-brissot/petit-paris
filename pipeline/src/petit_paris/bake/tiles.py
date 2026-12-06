@@ -8,9 +8,11 @@ from dataclasses import dataclass
 import geopandas as gpd
 
 from ..formats import glb
+from ..geo import Tile
 from . import BakeContext
 from . import buildings as bld
 from .gltf import build_glb, pack_many
+from .ground import bake_ground as ground_meshes
 
 log = logging.getLogger(__name__)
 
@@ -58,4 +60,28 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
                 "%s %s: %d triangles, %d bytes%s", tile, s.kind, s.triangles, s.bytes,
                 " OVER BUDGET" if over else "",
             )  # fmt: skip
+    return stats
+
+
+GROUND_LAYERS = ("roads", "water", "green", "plazas", "trees")
+
+
+def bake_ground(ctx: BakeContext) -> dict[str, TileStats]:
+    """Write ground.glb for every area tile."""
+    osm = {k: gpd.read_parquet(ctx.work / f"osm_{k}.parquet") for k in GROUND_LAYERS}
+    b = gpd.read_parquet(ctx.work / "buildings.parquet")
+    raw, tris = {}, {}
+    for tile in ctx.area.tile_ids:
+        groups = ground_meshes(Tile.from_id(tile), osm, b[b["tile"] == tile].geometry)
+        path = ctx.out / "tiles" / tile / "ground.glb"
+        raw[path] = build_glb(tile, "ground", {k: m.arrays() for k, m in groups.items()})
+        tris[path] = (tile, sum(m.triangles for m in groups.values()))
+    stats = {}
+    for path, data in pack_many(raw).items():
+        tile, n = tris[path]
+        glb.validate_tile_gltf(glb.read_glb(data)[0], "ground", tile)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        stats[tile] = TileStats(tile, "ground", n, len(data))
+        log.debug("%s ground: %d triangles, %d bytes", tile, n, len(data))
     return stats

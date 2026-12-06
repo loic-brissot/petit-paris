@@ -45,3 +45,4 @@ tile for quick runs). Conventions (CRS, world origin, tile grid) live in `src/pe
 | Stage | Writes | Notes |
 |---|---|---|
 | `buildings` | `tiles/{tile}/lod0.glb`, `lod1.glb` | Roofs by `c_forme_toit` (mansard, hip/gable, flat), walls by period, AO at wall bases, party walls hidden up to the neighbour's height. lod1 = blocks merged and simplified. Budgets checked per tile |
+| `ground` | `tiles/{tile}/ground.glb` | OSM paper, streets (width by class), parks, plazas; the Seine 4 m below street level with quay walls; bridge decks; up to 400 lollipop trees per tile (`natural=tree`, not in water or buildings) |

@@ -53,7 +53,7 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings",)
+STAGES = ("buildings", "ground")
 
 
 def run(area: Area, build: str | None = None, only: list[str] | None = None) -> BakeContext:
@@ -67,4 +67,8 @@ def run(area: Area, build: str | None = None, only: list[str] | None = None) -> 
         from .tiles import bake_buildings
 
         bake_buildings(ctx)
+    if "ground" in stages:
+        from .tiles import bake_ground
+
+        bake_ground(ctx)
     return ctx
