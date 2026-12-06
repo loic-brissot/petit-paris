@@ -20,6 +20,7 @@ module "velib" {
   handler     = "velib_feed.handler.handler"
   schedule    = "rate(1 minute)"
   timeout_s   = 40
+  memory_mb   = 256 # 128 MB peaks at ~100 MB parsing station_information
 
   # Reads its previous latest.json to diff: two runs must never overlap.
   reserved_concurrency = 1
