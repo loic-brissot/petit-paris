@@ -14,6 +14,10 @@ def main(argv: list[str] | None = None) -> None:
     ing = sub.add_parser("ingest", help="download and normalize sources")
     ing.add_argument("--area", default="m1-slice", choices=sorted(AREAS))
     ing.add_argument("--only", nargs="*", help="source ids (default: all)")
+    bk = sub.add_parser("bake", help="bake out/v{build}/ from data/work/{area}/")
+    bk.add_argument("--area", default="m1-slice", choices=sorted(AREAS))
+    bk.add_argument("--build", help="build id (default: now + git sha)")
+    bk.add_argument("--only", nargs="*", help="stages (default: all)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     area = get_area(args.area)
@@ -21,6 +25,10 @@ def main(argv: list[str] | None = None) -> None:
         from . import ingest
 
         ingest.run(area, args.only)
+    elif args.cmd == "bake":
+        from . import bake
+
+        bake.run(area, build=args.build, only=args.only)
 
 
 if __name__ == "__main__":

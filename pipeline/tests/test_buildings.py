@@ -1,0 +1,126 @@
+"""Building meshes: roofs, party walls, LODs, glTF conventions and per-tile budgets."""
+
+from __future__ import annotations
+
+import geopandas as gpd
+import numpy as np
+from shapely.geometry import Polygon, box
+
+from petit_paris.bake import buildings as bld
+from petit_paris.bake import gltf, mesh, tiles
+from petit_paris.formats import glb
+from petit_paris.geo import CITY_ORIGIN
+
+X0, Y0 = 651_000.0, 6_862_000.0  # tile 1302_13724
+TILE = "1302_13724"
+
+
+def _gdf(rows: list[dict]) -> gpd.GeoDataFrame:
+    defaults = {"period": 3, "tissu": "TR", "roof": "flat", "roof_mat": "A", "tile": TILE}
+    rows = [{**defaults, "id": k + 1, **r} for k, r in enumerate(rows)]
+    return gpd.GeoDataFrame(rows, geometry=[r.pop("geometry") for r in rows], crs="EPSG:2154")
+
+
+def _box(dx, dy, w, h):
+    return box(X0 + dx, Y0 + dy, X0 + dx + w, Y0 + dy + h)
+
+
+def test_triangulate_with_hole_is_ccw():
+    p = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(3, 3), (3, 7), (7, 7), (7, 3)]])
+    v, t = mesh.triangulate(p)
+    a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
+    cross = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    assert (cross > 0).all()
+    assert np.isclose(np.abs(cross).sum() / 2, 100 - 16)
+
+
+def test_walls_face_outward():
+    tris, bottom = mesh.walls(box(0, 0, 10, 10), 0.0, 5.0)
+    assert tris.shape == (8, 3, 3)
+    n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    centre = tris.mean(axis=1)[:, :2] - 5
+    assert (np.einsum("ij,ij->i", n[:, :2], centre) > 0).all()
+    assert bottom.sum() == 4 * 3  # two base vertices per lower triangle, one per upper
+
+
+def test_roofs():
+    b = _gdf([
+        {"geometry": _box(0, 0, 20, 12), "height": 20.0, "roof": "mansard"},
+        {"geometry": _box(40, 0, 8, 6), "height": 9.0, "roof": "gable", "roof_mat": "T"},
+        {"geometry": _box(80, 0, 10, 10), "height": 6.0, "roof": "flat", "roof_mat": "V"},
+    ])  # fmt: skip
+    a = bld.lod0(b).arrays()
+    pos, nrm, col = a["position"], a["normal"], a["color"]
+    m = pos[:, 0] < X0 - CITY_ORIGIN[0] + 30  # the mansard building
+    assert np.isclose(pos[m, 2].max(), 20.0)
+    # Brisis faces are steep (~70°) and zinc coloured.
+    zinc = np.round(bld.ROOF_COLOURS["mansard"] * 255).astype(np.uint8)
+    brisis = m & (np.abs(nrm[:, 2]) > 0.2) & (np.abs(nrm[:, 2]) < 0.5)
+    assert brisis.any() and (col[brisis, :3] == zinc).all()
+    # Eaves one floor below the top.
+    walls_ = m & (np.abs(nrm[:, 2]) < 1e-3)
+    assert np.isclose(pos[walls_, 2].max(), 20.0 - bld.FLOOR)
+    green = np.round(bld.ROOF_COLOURS["green"] * 255).astype(np.uint8)
+    assert ((col[:, :3] == green).all(axis=1) & (pos[:, 2] == 6.0)).any()
+    # Seeds: alpha is per building.
+    assert set(np.unique(col[:, 3])) == {bld.seed(1), bld.seed(2), bld.seed(3)}
+
+
+def test_party_walls_hidden():
+    lone = _gdf([{"geometry": _box(0, 0, 10, 10), "height": 15.0}])
+    row = _gdf([
+        {"geometry": _box(0, 0, 10, 10), "height": 15.0},
+        {"geometry": _box(10, 0, 10, 10), "height": 10.0},
+    ])  # fmt: skip
+    t_lone = bld.lod0(lone).triangles
+    a = bld.lod0(row).arrays()
+    # Lone: 4 walls (8 tris) + cap (2). Row: the 10 m building loses its shared wall entirely; the
+    # 15 m one keeps only the 5 m above the neighbour (still 2 tris). So 4 + 3 walls, 2 caps.
+    assert t_lone == 10
+    assert a["indices"].size // 3 == (4 + 3) * 2 + 2 * 2
+    pos = a["position"]
+    shared = np.isclose(pos[:, 0], X0 + 10 - CITY_ORIGIN[0]) & (np.abs(a["normal"][:, 0]) > 0.99)
+    assert np.isclose(pos[shared, 2].min(), 10.0)
+
+
+def test_lod1_merges_blocks():
+    b = _gdf([{"geometry": _box(12 * k, 0, 12, 15), "height": 18.0 + k} for k in range(8)])
+    lod0, lod1 = bld.lod0(b), bld.lod1(b)
+    assert len(bld.blocks(b)) == 1
+    assert lod1.triangles == 10  # one box: 4 walls + 2 cap triangles
+    assert lod1.triangles * 6 <= lod0.triangles
+
+
+def test_glb_conventions_and_packing():
+    b = _gdf([{"geometry": _box(0, 0, 20, 12), "height": 20.0, "roof": "mansard"}])
+    raw = gltf.build_glb(TILE, "lod0", {"buildings": bld.lod0(b).arrays()})
+    js, _ = glb.read_glb(raw)
+    assert glb.validate_tile_gltf(js, "lod0", TILE) == ["buildings"]
+    # glTF space: x, up, −north.
+    acc = js["accessors"][js["meshes"][0]["primitives"][0]["attributes"]["POSITION"]]
+    assert np.isclose(acc["max"][1], 20.0)
+    assert np.isclose(acc["min"][2], -(Y0 + 12 - CITY_ORIGIN[1]), atol=1e-3)
+    packed = gltf.pack(raw)
+    pj, _ = glb.read_glb(packed)
+    assert glb.validate_tile_gltf(pj, "lod0", TILE) == ["buildings"]
+    assert set(pj["extensionsUsed"]) == {"EXT_meshopt_compression", "KHR_mesh_quantization"}
+    assert len(packed) < len(raw)
+
+
+def test_dense_tile_budget():
+    """A synthetic tile denser than any in the slice (1 600 mansard buildings in rows) stays within
+    the §3 budgets."""
+    rows = []
+    for i in range(40):
+        for j in range(40):
+            h = 14.0 + (i * 7 + j * 3) % 12
+            rows.append(
+                {"geometry": _box(12 * i, 12 * j, 11.5 if j % 4 else 12, 9.5), "height": h,
+                 "roof": "mansard" if (i + j) % 3 else "flat", "period": [1, 2, 3, 5, 6, 8][j % 6]}
+            )  # fmt: skip
+    b = _gdf(rows)
+    lod0, lod1 = bld.lod0(b), bld.lod1(b)
+    assert lod0.triangles <= tiles.LOD0_MAX_TRIANGLES
+    assert lod1.triangles <= tiles.LOD1_MAX_TRIANGLES
+    packed = gltf.pack(gltf.build_glb(TILE, "lod0", {"buildings": lod0.arrays()}))
+    assert len(packed) <= tiles.LOD0_MAX_BYTES
