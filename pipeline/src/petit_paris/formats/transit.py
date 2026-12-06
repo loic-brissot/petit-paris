@@ -13,6 +13,8 @@ from ._json import dumps, enum, int_, list_, loads, num, obj_, str_
 
 COLOR_RE = re.compile(r"^#[0-9a-f]{6}$")
 SHAPES_MAGIC = b"PPSH"
+SHAPES_FLAG_BED = 0x1  # shapes.bin carries the `bed` section
+BED_PAVED, BED_GRASS = 0, 1
 TRIPS_MAGIC = b"PPTR"
 # Route modes, in the order a station lists them (`Station.modes`).
 TRANSIT_MODES = ("metro", "rer", "tram")
@@ -112,6 +114,7 @@ class Shapes:
     xyz: np.ndarray  # f32 (V, 3)
     dist: np.ndarray  # f32 (V,)
     ids: list[str]
+    bed: np.ndarray | None = None  # u8 (V,): track bed of the segment from each vertex, optional
 
     @property
     def count(self) -> int:
@@ -128,6 +131,7 @@ class Shapes:
         route: list[int],
         xyz: list[np.ndarray],
         dist: list[np.ndarray] | None = None,
+        bed: list[np.ndarray] | None = None,
     ) -> Shapes:
         """Build from per-shape polylines; `dist` defaults to the 3D cumulative length."""
         pts = [np.asarray(p, dtype=np.float32).reshape(-1, 3) for p in xyz]
@@ -144,6 +148,7 @@ class Shapes:
             if dist
             else np.zeros(0, np.float32),
             ids=list(ids),
+            bed=np.concatenate([np.asarray(b, np.uint8) for b in bed]) if bed is not None else None,
         )
 
 
@@ -152,27 +157,40 @@ def write_shapes(s: Shapes) -> bytes:
     if len(s.ids) != n or len(s.vertex_offset) != n + 1 or s.vertex_offset[-1] != v:
         raise FormatError("inconsistent shapes")
     _check_dist(np.asarray(s.dist, np.float32), np.asarray(s.vertex_offset), "shape")
-    w = BinWriter(SHAPES_MAGIC, [("u32", n), ("u32", v)])
+    if s.bed is not None:
+        _check_bed(np.asarray(s.bed), v)
+    flags = SHAPES_FLAG_BED if s.bed is not None else 0
+    w = BinWriter(SHAPES_MAGIC, [("u32", n), ("u32", v)], flags)
     w.array("u32", s.vertex_offset, n + 1)
     w.array("u16", s.route, n)
     w.array("f32", s.xyz, 3 * v)
     w.array("f32", s.dist, v)
+    if s.bed is not None:
+        w.array("u8", s.bed, v)
     w.strings(s.ids)
     return w.bytes()
 
 
 def read_shapes(data: bytes | bytearray | memoryview) -> Shapes:
-    r = BinReader(data, SHAPES_MAGIC, 2)
+    r = BinReader(data, SHAPES_MAGIC, 2, SHAPES_FLAG_BED)
     n, v = r.u32(0), r.u32(1)
     off = r.offsets(n, v)
     route = r.array("u16", n)
     xyz = r.array("f32", 3 * v).reshape(v, 3)
     dist = r.array("f32", v)
+    bed = r.array("u8", v) if r.flags & SHAPES_FLAG_BED else None
     ids = r.strings()
     r.end()
     if len(ids) != n:
         raise FormatError("shape ids count mismatch")
-    return Shapes(off, route, xyz, dist, ids)
+    if bed is not None:
+        _check_bed(bed, v)
+    return Shapes(off, route, xyz, dist, ids, bed)
+
+
+def _check_bed(bed: np.ndarray, v: int) -> None:
+    if len(bed) != v or (bed > BED_GRASS).any():
+        raise FormatError(f"shapes bed: {v} values in {{{BED_PAVED}, {BED_GRASS}}}")
 
 
 @dataclass(frozen=True, eq=False)

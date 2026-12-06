@@ -22,8 +22,10 @@ export class BinReader {
   private readonly length: number;
   private readonly view: DataView;
   private pos: number;
+  /** Header flag bits; only `knownFlags` may be set. */
+  readonly flags: number;
 
-  constructor(input: BinInput, magic: string, nFields: number) {
+  constructor(input: BinInput, magic: string, nFields: number, knownFlags = 0) {
     if (!LITTLE_ENDIAN)
       throw new FormatError("big-endian hosts are not supported");
     let bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -41,7 +43,9 @@ export class BinReader {
     if (version !== BIN_VERSION)
       throw new FormatError(`unsupported version ${version}`);
     const flags = this.view.getUint16(6, true);
-    if (flags !== 0) throw new FormatError(`unsupported flags ${flags}`);
+    if (flags & ~knownFlags)
+      throw new FormatError(`unsupported flags ${flags}`);
+    this.flags = flags;
     this.pos = headerLength;
   }
 

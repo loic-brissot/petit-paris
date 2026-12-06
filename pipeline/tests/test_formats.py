@@ -68,6 +68,21 @@ def test_shapes() -> None:
     assert xyz.shape == (3, 3) and dist[0] == 0
 
 
+def test_shapes_bed_is_optional() -> None:
+    s = transit.read_shapes(fx("transit/shapes.bin"))
+    assert s.bed is not None and s.bed.tolist()[-4:] == [0, 1, 0, 0]
+    plain = transit.write_shapes(transit.Shapes(s.vertex_offset, s.route, s.xyz, s.dist, s.ids))
+    assert plain[6:8] == b"\x00\x00" and len(plain) == len(fx("transit/shapes.bin")) - 12
+    assert transit.read_shapes(plain).bed is None
+    bad = transit.Shapes(s.vertex_offset, s.route, s.xyz, s.dist, s.ids, np.full(len(s.dist), 2))
+    with pytest.raises(FormatError, match="bed"):
+        transit.write_shapes(bad)
+    flagged = bytearray(fx("transit/shapes.bin"))
+    flagged[6] = 0x3  # an undefined bit
+    with pytest.raises(FormatError, match="flags"):
+        transit.read_shapes(flagged)
+
+
 @pytest.mark.parametrize("path", ["transit/2026-12-08/08.bin", "transit/2026-12-08/25.bin"])
 def test_trips(path: str) -> None:
     t = transit.read_trips(fx(path))
@@ -109,7 +124,8 @@ def test_velib_placement_validates() -> None:
 def test_readers_are_zero_copy() -> None:
     data = bytearray(fx("transit/shapes.bin"))
     s = transit.read_shapes(data)
-    data[16 + 12 + 4 + 0 : 16 + 12 + 4 + 4] = np.float32(42).tobytes()  # xyz[0]
+    at = 16 + 4 * (s.count + 1) + (2 * s.count + 3) // 4 * 4  # after vertexOffset and route
+    data[at : at + 4] = np.float32(42).tobytes()  # xyz[0]
     assert s.xyz[0, 0] == 42
 
 

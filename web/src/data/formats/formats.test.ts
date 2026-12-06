@@ -80,6 +80,27 @@ describe("binary fixtures", () => {
     expect(s.dist[s.vertexOffset[1]!]).toBe(0);
   });
 
+  it("reads shapes.bin without the optional bed section", () => {
+    const full = new Uint8Array(bin("transit/shapes.bin"));
+    const s = readShapes(full.slice().buffer);
+    const v = s.dist.length;
+    // The bed section (u8[V], padded to 4) sits after dist; drop it and clear the flag.
+    const bedAt =
+      16 + 4 * (s.count + 1) + Math.ceil((2 * s.count) / 4) * 4 + 16 * v;
+    const bedLen = Math.ceil(v / 4) * 4;
+    const plain = new Uint8Array(full.length - bedLen);
+    plain.set(full.subarray(0, bedAt));
+    plain.set(full.subarray(bedAt + bedLen), bedAt);
+    plain[6] = 0;
+    const p = readShapes(plain);
+    expect(p.bed).toBeNull();
+    expect(p.ids).toEqual(s.ids);
+    expect(Array.from(p.dist)).toEqual(Array.from(s.dist));
+    const odd = full.slice();
+    odd[6] = 0x3;
+    expect(() => readShapes(odd)).toThrow(/flags/);
+  });
+
   it.each(["transit/2026-12-08/08.bin", "transit/2026-12-08/25.bin"])(
     "reads %s",
     (path) => {

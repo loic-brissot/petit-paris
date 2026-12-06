@@ -24,9 +24,9 @@ def _pad4(n: int) -> int:
 
 
 class BinWriter:
-    def __init__(self, magic: bytes, fields: Sequence[tuple[str, int]]) -> None:
+    def __init__(self, magic: bytes, fields: Sequence[tuple[str, int]], flags: int = 0) -> None:
         assert len(magic) == 4
-        self._parts = [magic, struct.pack("<HH", VERSION, 0)]
+        self._parts = [magic, struct.pack("<HH", VERSION, flags)]
         for kind, value in fields:
             self._parts.append(struct.pack("<I" if kind == "u32" else "<i", value))
 
@@ -55,9 +55,16 @@ class BinWriter:
 
 
 class BinReader:
-    """Zero-copy reader: arrays are read-only numpy views on the input buffer."""
+    """Zero-copy reader: arrays are read-only numpy views on the input buffer. `known_flags` are the
+    flag bits the format defines; any other bit is rejected."""
 
-    def __init__(self, data: bytes | bytearray | memoryview, magic: bytes, n_fields: int) -> None:
+    def __init__(
+        self,
+        data: bytes | bytearray | memoryview,
+        magic: bytes,
+        n_fields: int,
+        known_flags: int = 0,
+    ) -> None:
         self._buf = memoryview(data).cast("B")
         header_len = 8 + 4 * n_fields
         if len(self._buf) < header_len:
@@ -67,8 +74,9 @@ class BinReader:
         version, flags = struct.unpack_from("<HH", self._buf, 4)
         if version != VERSION:
             raise FormatError(f"unsupported version {version}")
-        if flags != 0:
+        if flags & ~known_flags:
             raise FormatError(f"unsupported flags {flags}")
+        self.flags = flags
         self._pos = header_len
 
     def u32(self, index: int) -> int:
