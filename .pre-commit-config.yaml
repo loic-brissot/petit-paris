@@ -48,6 +48,13 @@ repos:
         language: system
         files: ^(pipeline|fixtures)/
         pass_filenames: false
+      - id: lambda-velib-tests
+        name: lambda velib tests (pytest)
+        entry: uv run --directory lambdas/velib pytest -q
+        language: system
+        # The Lambda vendors the live codecs from the pipeline package.
+        files: ^(lambdas/velib/|pipeline/src/petit_paris/formats/(_json|live)\.py$)
+        pass_filenames: false
       - id: web-format
         name: web format (prettier)
         entry: pnpm -C web format:check

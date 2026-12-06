@@ -37,7 +37,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "web" {
     id     = "expire-live-history"
     status = "Enabled"
     filter {
-      prefix = "live/history/"
+      prefix = "live/velib/history/"
     }
     expiration {
       days = 3
