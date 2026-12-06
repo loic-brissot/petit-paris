@@ -2,6 +2,7 @@
 // C6 ambient) registers its source here.
 
 import { fetchBin, fetchJson } from "../data/source";
+import { AmbientModel, AmbientSource } from "./ambient";
 import { DebugSource } from "./debug";
 import { PolylineGraph } from "./graph";
 import { loadMoverData } from "./moverdata";
@@ -29,6 +30,11 @@ async function velib(build: BuildInfo, post: Post): Promise<VelibSource> {
   return src;
 }
 
+async function ambient(build: BuildInfo): Promise<AmbientSource> {
+  const data = await loadMoverData(build, fetchJson, fetchBin);
+  return new AmbientSource(new AmbientModel(build.manifest, data));
+}
+
 export async function createSources(
   build: BuildInfo,
   debug: Set<string>,
@@ -39,6 +45,7 @@ export async function createSources(
   const results = await Promise.allSettled([
     TransitSource.load(build, fetchJson, fetchBin),
     velib(build, post),
+    ambient(build),
   ]);
   for (const r of results) {
     if (r.status === "fulfilled") out.push(r.value);
