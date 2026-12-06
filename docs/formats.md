@@ -126,8 +126,18 @@ All `.bin` files share one container layout:
 | `paused` | `true`, optional | The kill switch fired: the client shows the "back soon" poster and loads nothing. `world` and `transit` may then be absent |
 
 Written last by `publish`, after every file of the build is uploaded; publishing one layer keeps the
-other layer's id. The kill switch writes `{"schema":2,"paused":true}`. TTL 30 s, never cached by the
-browser.
+other layer's id. TTL 30 s, never cached by the browser.
+
+**Pause and resume** (kill switch, M2-PLAN §7):
+
+- Pausing (the `guard` Lambda): copy `assets/current.json` to `assets/current.live.json`, then write
+  `{"schema":2,"paused":true}` to `assets/current.json` and invalidate it.
+- While paused, `publish` updates `assets/current.live.json` instead and leaves `current.json` as is,
+  so a daily transit build never unpauses the site. Pruning protects the builds that
+  `current.live.json` names.
+- Resuming (`infra/resume.sh`): copy `assets/current.live.json` back to `assets/current.json`,
+  invalidate it, and delete `current.live.json`.
+- `current.live.json` exists only while paused, and is never `paused` itself.
 
 ### 2.2 `assets/world/v{build}/manifest.json`
 
