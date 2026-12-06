@@ -28,12 +28,12 @@ every layer of the architecture: baked static data, live feeds, deterministic cl
 |---|---|---|
 | Building footprints, heights, era, roofs | **Apur `EMPRISE_BATIE_PARIS`** (ODbL), ArcGIS REST `https://carto2.apur.org/apur/rest/services/OPENDATA/EMPRISE_BATIE_PARIS/MapServer/0`, Lambert-93, 128 210 features, 3 000 per page | Fields used: `h_med`, `h_max`, `an_const`, `c_perconst` (period), `c_forme_toit` (Plate / À deux pentes / Brisis-terrasson = mansard), `c_toiture_mat` (Tuile / Minéral / Végétal / Autre, zinc is in "Autre"), `c_tissu`, `c_morpho`, `b_igh`, `al_med_mnt` (ground altitude) |
 | Height fallback | IGN BD TOPO V3 via Géoplateforme WFS `https://data.geopf.fr/wfs/ows`, layer `BDTOPO_V3:batiment` (Licence Ouverte 2.0) | `hauteur` present. Used only where Apur heights are null |
-| Streets, water, parks, rail tunnels, POIs | OpenStreetMap (ODbL). Geofabrik `ile-de-france-latest.osm.pbf`, clipped with `osmium extract` to the bake bbox | Size not verified yet; cache it in CI |
-| Metro / RER timetable + shapes | IDFM GTFS zip (~154 MB), see SCOPE §3 | Filter `route_type` subway (1) and rail (2) touching the bake bbox |
+| Streets, water, parks, rail tunnels, POIs | OpenStreetMap (ODbL). Geofabrik `ile-de-france-latest.osm.pbf`, clipped with `osmium extract -s smart` to the bake bbox | 341 MB (2026-12-06), 12.5 MB once clipped; extract + parse ≈ 2 min, 3.6 GB RSS. Cache it in CI |
+| Metro / RER timetable + shapes | IDFM GTFS zip (~154 MB, `stop_times.txt` 1 GB unzipped), see SCOPE §3 | Keep `route_type` 1 and `route_type` 2 with `route_short_name` A–E (Transilien/TER dropped) with a stop in the bake bbox: 19 routes, ~73 k trips |
 | Station entrances | IDFM `acces` dataset (2 526 records): `accxespg2154`, `accyespg2154`, `accisentry`, `accisexit` | Pedestrian spawn points |
-| Station ridership | IDFM `validations-reseau-ferre-nombre-validations-par-jour-*` (daily counts) × `…-profils-horaires-par-jour-type-*` (`cat_jour`, `trnc_horr_60`, `pourcentage_validations`) | Pedestrian volumes by hour and day type |
+| Station ridership | IDFM `validations-reseau-ferre-nombre-validations-par-jour-{q}-trimestre` (daily counts) × `…-profils-horaires-par-jour-type-{q}-trimestre` (`cat_jour`, `trnc_horr_60`, `pourcentage_validations`) | Pedestrian volumes by hour and day type. Quarter = the one with the latest `max(jour)` (portal dates are unreliable). `id_zdc` = the number in the GTFS parent `stop_id` (`IDFM:71264`) |
 | Vélib' | GBFS `station_information` / `station_status`, 1-min poll, custom User-Agent | See SCOPE §3 |
-| Road / bike flows | Paris `comptages-routiers-permanents`, `comptage-velo-donnees-compteurs` (D-1, hourly) | Hour-of-week profiles |
+| Road / bike flows | Paris `comptages-routiers-permanents`, `comptage-velo-donnees-compteurs` (D-1, hourly) | Hour-of-week profiles from the last 8 weeks in the bake bbox (838 road segments, 36 bike counters) |
 | Weather | Open-Meteo `/v1/forecast?current=temperature_2m,precipitation,cloud_cover,visibility,weather_code,is_day` | No key, CC BY 4.0, works |
 
 ## 4. Art direction v0 — "Townscaper × Tiny SFO"

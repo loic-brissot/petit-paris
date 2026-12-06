@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-made mini extract near Châtelet for the ingest tests. Not real OSM data. -->
+<osm version="0.6" generator="hand">
+  <node id="1" lat="48.8580" lon="2.3470" version="1"/>
+  <node id="2" lat="48.8585" lon="2.3480" version="1"/>
+  <node id="3" lat="48.8590" lon="2.3490" version="1"/>
+  <node id="4" lat="48.8560" lon="2.3460" version="1"/>
+  <node id="5" lat="48.8560" lon="2.3480" version="1"/>
+  <node id="6" lat="48.8550" lon="2.3480" version="1"/>
+  <node id="7" lat="48.8550" lon="2.3460" version="1"/>
+  <node id="8" lat="48.8600" lon="2.3500" version="1">
+    <tag k="natural" v="tree"/>
+  </node>
+  <node id="9" lat="48.8601" lon="2.3501" version="1">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Café test"/>
+  </node>
+  <node id="10" lat="48.8570" lon="2.3440" version="1"/>
+  <node id="11" lat="48.8575" lon="2.3520" version="1"/>
+  <way id="100" version="1">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/>
+    <tag k="highway" v="primary"/>
+    <tag k="name" v="Rue de Rivoli"/>
+    <tag k="oneway" v="yes"/>
+    <tag k="cycleway:left" v="track"/>
+  </way>
+  <way id="101" version="1">
+    <nd ref="4"/><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="4"/>
+    <tag k="natural" v="water"/>
+    <tag k="water" v="river"/>
+  </way>
+  <way id="102" version="1">
+    <nd ref="10"/><nd ref="11"/>
+    <tag k="railway" v="subway"/>
+    <tag k="tunnel" v="yes"/>
+    <tag k="layer" v="-2"/>
+  </way>
+</osm>

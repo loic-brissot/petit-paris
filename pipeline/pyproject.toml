@@ -5,8 +5,14 @@ description = "Petit Paris data pipeline: ingest open data, bake tiles and timel
 license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
+    "geopandas>=1.2.1",
     "numpy>=2.2",
+    "osmium>=4.3.2",
+    "polars>=2.2.0",
+    "pyarrow>=26.0.1",
+    "pyogrio>=0.13.0",
     "pyproj>=3.7",
+    "shapely>=2.2.0",
 ]
 
 [dependency-groups]
@@ -28,3 +34,8 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# French text and maths in comments/strings (×, –, −, é…) are intended.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[project.scripts]
+petit-paris = "petit_paris.cli:main"
