@@ -29,3 +29,21 @@ module "velib" {
   bucket_arn      = aws_s3_bucket.web.arn
   alarm_topic_arn = aws_sns_topic.alerts.arn
 }
+
+module "weather" {
+  source      = "./modules/feed"
+  name        = "weather"
+  description = "Open-Meteo current weather → live/weather/latest.json"
+  package     = "${path.root}/../../lambdas/dist/weather.zip"
+  handler     = "weather_feed.handler.handler"
+  schedule    = "rate(15 minutes)"
+  timeout_s   = 20
+
+  # 4 runs per hour: alarm when 2 of them fail.
+  alarm_errors   = 2
+  alarm_period_s = 3600
+
+  bucket          = aws_s3_bucket.web.bucket
+  bucket_arn      = aws_s3_bucket.web.arn
+  alarm_topic_arn = aws_sns_topic.alerts.arn
+}

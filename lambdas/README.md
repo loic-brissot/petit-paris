@@ -7,6 +7,7 @@ the Lambda runtime).
 | Feed | Function | Schedule | Writes |
 |---|---|---|---|
 | [velib](velib) | `petit-paris-velib` | every minute | `live/velib/stations.json` (hourly), `latest.json`, `history/{YYYY-MM-DD}/{HH}.json` |
+| [weather](weather) | `petit-paris-weather` | every 15 min | `live/weather/latest.json` (Open-Meteo `current`, CC BY 4.0) |
 
 Each feed is a small uv project. The format codecs (`_json.py`, `live.py`) live only in
 `pipeline/src/petit_paris/formats/`. The wheel vendors them into `<pkg>/_formats/`, and in a source

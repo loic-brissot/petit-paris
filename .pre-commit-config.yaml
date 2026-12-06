@@ -55,6 +55,12 @@ repos:
         # The Lambda vendors the live codecs from the pipeline package.
         files: ^(lambdas/velib/|pipeline/src/petit_paris/formats/(_json|live)\.py$)
         pass_filenames: false
+      - id: lambda-weather-tests
+        name: lambda weather tests (pytest)
+        entry: uv run --directory lambdas/weather pytest -q
+        language: system
+        files: ^(lambdas/weather/|pipeline/src/petit_paris/formats/(_json|live)\.py$)
+        pass_filenames: false
       - id: web-format
         name: web format (prettier)
         entry: pnpm -C web format:check
