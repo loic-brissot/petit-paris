@@ -11,6 +11,7 @@ from .l93 import wgs84_to_world
 STATIONS_MAX_AGE_S = 3600  # stations.json is refreshed hourly...
 UNKNOWN_RETRY_S = 300  # ...or sooner when station_status has ids it does not know yet
 DIFF_MAX_GAP_S = 600  # don't diff against a snapshot older than this (would invent mass events)
+STALE_MAX_S = 600  # a snapshot up to this much older than the stored one is a stale CDN copy
 
 Row = list[Any]  # [id, code, name, x, y, capacity]
 
@@ -69,6 +70,12 @@ def snapshot(
         s.append(_counts(st) if st else None)
         reported.append(st.get("last_reported") if st else None)
     return (int(t) if isinstance(t, int | float) else None), s, reported
+
+
+def is_stale(prev: dict | None, t: int) -> bool:
+    """The GBFS CDN sometimes serves an older snapshot than the one already stored. Diffing it
+    would invent a +n/-n event pair per changed station, so such a run writes nothing."""
+    return prev is not None and prev["t"] - STALE_MAX_S < t < prev["t"]
 
 
 def diff(

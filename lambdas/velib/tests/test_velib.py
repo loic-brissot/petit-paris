@@ -203,3 +203,14 @@ def test_http_sends_custom_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(handler.urllib.request, "urlopen", urlopen)
     assert handler.http_json("https://example.invalid/x.json") == {"ok": 1}
     assert seen["ua"].startswith("petit-paris/") and "Python" not in seen["ua"]
+
+
+def test_stale_snapshot_writes_nothing(s3: FakeS3) -> None:
+    store = handler.Store(s3, "b")
+    handler.run(store, fetcher(STATUS_2), now=T2 + 20)
+    before = dict(s3.objects)
+    r = handler.run(store, fetcher(STATUS_1), now=T2 + 80)  # CDN serves the older snapshot
+    assert r["stale"] and s3.objects == before
+    assert not feed.is_stale(None, T1)
+    assert not feed.is_stale({"t": T1}, T1)
+    assert not feed.is_stale({"t": T1}, T1 - feed.STALE_MAX_S)  # a reset, not a stale copy

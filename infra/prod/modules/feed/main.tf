@@ -9,7 +9,9 @@ locals {
   function_name = "petit-paris-${var.name}"
   prefix        = "live/${var.name}/"
   log_group     = "/aws/lambda/${local.function_name}"
-  boundary_arn  = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/petit-paris-boundary"
+  # Built, not read from the function, so the invoke policy doesn't show a diff on every code update.
+  function_arn = "arn:${data.aws_partition.current.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${local.function_name}"
+  boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/petit-paris-boundary"
 }
 
 # --- Function ------------------------------------------------------------------------------
@@ -121,7 +123,7 @@ resource "aws_iam_role" "scheduler" {
 data "aws_iam_policy_document" "scheduler" {
   statement {
     actions   = ["lambda:InvokeFunction"]
-    resources = [aws_lambda_function.this.arn]
+    resources = [local.function_arn]
   }
 }
 
