@@ -1,0 +1,2 @@
+# Copy to backend.hcl (git-ignored) and fill in your account id.
+bucket = "petit-paris-tfstate-<account-id>"
