@@ -19,7 +19,6 @@ from __future__ import annotations
 import itertools
 import logging
 import re
-import subprocess
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -187,40 +186,36 @@ def alignment(xy_l93: np.ndarray, rail: gpd.GeoSeries) -> np.ndarray:
     return dist
 
 
-class _TramWays(osmium.SimpleHandler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.wkb = osmium.geom.WKBFactory()
-        self.rows: list[dict] = []
-
-    def way(self, w: osmium.osm.Way) -> None:
-        if w.tags.get("railway") != "tram" or len(w.nodes) < 2:
-            return
-        try:
-            g = self.wkb.create_linestring(w)
-        except osmium.InvalidLocationError:
-            return
-        row = {"osm_id": w.id, "geometry": g}
-        row.update({k.replace(":", "_"): w.tags.get(k) for k in TRAM_TAGS})
-        self.rows.append(row)
-
-
 def read_tram_ways(pbf: Path) -> gpd.GeoDataFrame:
-    """OSM `railway=tram` ways of the area's OSM clip (Lambert-93), with the track-bed tags."""
+    """OSM `railway=tram` ways of the area's OSM clip (Lambert-93), with the track-bed tags. Two
+    pyosmium passes (the ways, then only their nodes), so no node-location index is built."""
     cols = ["osm_id", *(k.replace(":", "_") for k in TRAM_TAGS)]
     if not pbf.exists():
         return gpd.GeoDataFrame({c: [] for c in cols}, geometry=[], crs="EPSG:2154")
-    tmp = pbf.with_name("osm_tram.tmp.pbf")
-    subprocess.run(
-        ["osmium", "tags-filter", "--overwrite", "-o", str(tmp), str(pbf), "w/railway=tram"],
-        check=True,
-        capture_output=True,
+    ways: list[tuple[dict, list[int]]] = []
+    fp = osmium.FileProcessor(str(pbf), osmium.osm.WAY).with_filter(
+        osmium.filter.TagFilter(("railway", "tram"))
     )
-    h = _TramWays()
-    h.apply_file(str(tmp), locations=True)
-    tmp.unlink()
-    geom = shapely.from_wkb([bytes.fromhex(r.pop("geometry")) for r in h.rows])
-    df = gpd.GeoDataFrame(h.rows, columns=cols, geometry=list(geom), crs="EPSG:4326")
+    for w in fp:
+        refs = [n.ref for n in w.nodes]
+        if len(refs) >= 2:
+            row = {"osm_id": w.id}
+            row.update({k.replace(":", "_"): w.tags.get(k) for k in TRAM_TAGS})
+            ways.append((row, refs))
+    need = {n for _, refs in ways for n in refs}
+    loc: dict[int, tuple[float, float]] = {}
+    if need:
+        fp = osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(
+            osmium.filter.IdFilter(need)
+        )
+        loc = {n.id: (n.location.lon, n.location.lat) for n in fp}
+    rows, geoms = [], []
+    for row, refs in ways:
+        pts = [loc[n] for n in refs if n in loc]
+        if len(pts) >= 2:
+            rows.append(row)
+            geoms.append(shapely.LineString(pts))
+    df = gpd.GeoDataFrame(rows, columns=cols, geometry=geoms, crs="EPSG:4326")
     return df.to_crs("EPSG:2154")
 
 

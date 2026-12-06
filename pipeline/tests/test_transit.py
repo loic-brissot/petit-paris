@@ -3,12 +3,12 @@ and an end-to-end bake of a tiny GTFS checked against its stop times."""
 
 from __future__ import annotations
 
-import subprocess
 from datetime import date
 from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import osmium
 import polars as pl
 import pytest
 
@@ -179,27 +179,19 @@ def _mini_work(work: Path) -> None:
 
 
 def _osm_tram(path: Path) -> None:
-    """An OSM PBF (written as XML, converted by osmium) with the T9 track, half on grass."""
-    nodes, refs = [], []
-    for k, x in enumerate(np.arange(-1300, 1101, 200.0)):
-        lon, lat = _ll(x, 300.0)
-        nodes.append(f'<node id="{k + 1}" version="1" lat="{lat:.8f}" lon="{lon:.8f}"/>')
-        refs.append(k + 1)
+    """An OSM PBF with the T9 track, half tagged as grass, and a street."""
+    refs = list(range(1, 14))
     half = len(refs) // 2
-
-    def way(i: int, ns: list[int], tags: dict[str, str]) -> str:
-        nd = "".join(f'<nd ref="{n}"/>' for n in ns)
-        tg = "".join(f'<tag k="{k}" v="{v}"/>' for k, v in tags.items())
-        return f'<way id="{i}" version="1">{nd}{tg}</way>'
-
-    ways = [
-        way(1, refs[: half + 1], {"railway": "tram", "embedded": "grass"}),
-        way(2, refs[half:], {"railway": "tram"}),
-        way(3, refs[:2], {"highway": "residential"}),
-    ]
-    xml = path.with_suffix(".osm")
-    xml.write_text('<?xml version="1.0"?><osm version="0.6">' + "".join(nodes + ways) + "</osm>")
-    subprocess.run(["osmium", "cat", "--overwrite", "-o", str(path), str(xml)], check=True)
+    w = osmium.SimpleWriter(str(path), overwrite=True)
+    for n, x in zip(refs, np.arange(-1300, 1101, 200.0), strict=True):
+        w.add_node(osmium.osm.mutable.Node(id=n, version=1, location=_ll(x, 300.0)))
+    for i, ns, tags in (
+        (1, refs[: half + 1], {"railway": "tram", "embedded": "grass"}),
+        (2, refs[half:], {"railway": "tram"}),
+        (3, refs[:2], {"highway": "residential"}),
+    ):
+        w.add_way(osmium.osm.mutable.Way(id=i, version=1, nodes=ns, tags=tags))
+    w.close()
 
 
 def test_bake_transit_end_to_end(tmp_path, monkeypatch):
