@@ -22,3 +22,19 @@ variable "budget_limit_usd" {
   type    = number
   default = 10
 }
+
+variable "guard_threshold_gb" {
+  description = <<-EOT
+    Kill switch: pause the site above this month-to-date CloudFront egress, in GiB (M2-PLAN §2,
+    confirmed at 900, inside the 1 TB free tier). The pause email goes to budget_email through
+    the petit-paris-alerts topic.
+  EOT
+  type        = number
+  default     = 900
+}
+
+variable "guard_package" {
+  description = "Guard deployment zip, built by lambdas/build.sh. A variable so validate works without it."
+  type        = string
+  default     = "../../lambdas/dist/guard.zip"
+}

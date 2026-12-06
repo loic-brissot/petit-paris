@@ -17,3 +17,7 @@ output "ci_deploy_role_arn" {
 output "ci_publish_assets_role_arn" {
   value = aws_iam_role.ci_publish_assets.arn
 }
+
+output "guard_function" {
+  value = aws_lambda_function.guard.function_name
+}

@@ -126,6 +126,19 @@ resource "aws_cloudfront_distribution" "web" {
     response_headers_policy_id = aws_cloudfront_response_headers_policy.web.id
   }
 
+  # Missing keys come back from S3 as 403 (OAC without ListBucket). Both become a real 404 with
+  # web/public/404.html as the body, for every path: the client keys off the status (a missing
+  # trips hour or placement file must stay a 404), never the body.
+  dynamic "custom_error_response" {
+    for_each = [403, 404]
+    content {
+      error_code            = custom_error_response.value
+      response_code         = 404
+      response_page_path    = "/404.html"
+      error_caching_min_ttl = 10
+    }
+  }
+
   restrictions {
     geo_restriction {
       restriction_type = "none"
