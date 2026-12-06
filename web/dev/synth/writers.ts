@@ -10,12 +10,13 @@ export function writeBin(
   magic: string,
   header: { u32?: number; i32?: number }[],
   sections: (Typed | string[])[],
+  flags = 0,
 ): Uint8Array {
   const parts: Uint8Array[] = [];
   const head = new DataView(new ArrayBuffer(8 + 4 * header.length));
   for (let k = 0; k < 4; k++) head.setUint8(k, magic.charCodeAt(k));
   head.setUint16(4, 1, true);
-  head.setUint16(6, 0, true);
+  head.setUint16(6, flags, true);
   header.forEach((h, k) => {
     if (h.i32 !== undefined) head.setInt32(8 + 4 * k, h.i32, true);
     else head.setUint32(8 + 4 * k, h.u32 ?? 0, true);

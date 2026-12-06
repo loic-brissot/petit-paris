@@ -452,7 +452,7 @@ interface Line {
   id: string;
   short: string;
   long: string;
-  mode: "metro" | "rer";
+  mode: "metro" | "rer" | "tram";
   color: string;
   textColor: string;
   pts: [number, number][];
@@ -549,7 +549,26 @@ const LINES: Line[] = [
       [-500, -3200],
     ],
   },
+  {
+    // Surface only, south of the river: alternating grass and paved stretches (shapes.bin `bed`).
+    id: "SYN:T3a",
+    short: "T3a",
+    long: "Boulevards du Sud",
+    mode: "tram",
+    color: "#ff7e2e",
+    textColor: "#000000",
+    pts: [
+      [-2600, -1300],
+      [-1400, -1150],
+      [-300, -1250],
+      [900, -1100],
+      [2600, -1250],
+    ],
+  },
 ];
+
+/** Synthetic tram bed: grass on alternate 300 m stretches. */
+const synthBed = (d: number): number => (Math.floor(d / 300) % 2 ? 1 : 0);
 
 function densify(pts: [number, number][], step: number): [number, number][] {
   const out: [number, number][] = [];
@@ -635,7 +654,7 @@ function transit(days: string[], dayStart: (d: string) => number): TransitData {
   const stops: { line: number; dist: number; station: number }[][] = [];
   LINES.forEach((line, li) => {
     const pts = densify(line.pts, 40);
-    const depth = line.mode === "metro" ? -12 : -25;
+    const depth = { metro: -12, rer: -25, tram: 0 }[line.mode];
     const xyz: number[][] = [];
     let d = 0;
     const dist: number[] = [];
@@ -723,8 +742,20 @@ function transit(days: string[], dayStart: (d: string) => number): TransitData {
         new Uint16Array(allShapes.map((s) => s.route)),
         new Float32Array(allShapes.flatMap((s) => s.xyz.flat())),
         new Float32Array(shapeDist.flat()),
+        new Uint8Array(
+          allShapes.flatMap((s, si) =>
+            shapeDist[si]!.map((d) => {
+              if (LINES[s.route]!.mode !== "tram") return 0;
+              // Reverse shapes run from the other end: bed by distance from the forward start.
+              const total = shapeDist[si]![shapeDist[si]!.length - 1]!;
+              const at = si % 2 === 0 ? d : total - d;
+              return synthBed(at);
+            }),
+          ),
+        ),
         allShapes.map((_, k) => `SYN:shape-${k}`),
       ],
+      1, // flag bit 0: the bed section is present
     ),
   );
   // Trips: headway by hour, 40 km/h between stops, 25 s dwell.
@@ -763,7 +794,7 @@ function transit(days: string[], dayStart: (d: string) => number): TransitData {
         ...s,
         dist: fwd ? s.dist : Math.max(0, total - s.dist),
       }));
-      const speed = line.mode === "metro" ? 10.5 : 15;
+      const speed = { metro: 10.5, rer: 15, tram: 6.5 }[line.mode];
       const phase = hashSeed(`${line.id}:${si}`) % 120;
       for (let t = 5.5 * 3600 + phase; t < 25 * 3600;) {
         const h = Math.floor(t / 3600);
