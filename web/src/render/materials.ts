@@ -23,6 +23,9 @@ export const shared = {
   uWindow: { value: new Color("#ffcf7a") },
   /** 0 normal … 1 x-ray (ground goes transparent). */
   uXray: { value: 0 },
+  /** 0 … 1: monuments floodlit after dusk (render/sparkle.ts drives it). */
+  uFlood: { value: 0 },
+  uFloodColor: { value: new Color("#ffb257") },
 };
 
 type Patch = (shader: WebGLProgramParametersWithUniforms) => void;
@@ -59,8 +62,8 @@ function install(m: MeshLambertMaterial, name: string, patch: Patch): void {
       `#include <common>
       varying vec3 vWorld;
       varying vec3 vWorldN;
-      uniform float uTime, uNight, uLit, uXray;
-      uniform vec3 uWindow;
+      uniform float uTime, uNight, uLit, uXray, uFlood;
+      uniform vec3 uWindow, uFloodColor;
       uniform vec2 uFade;
       float hash12(vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -104,6 +107,25 @@ const OPAQUE_COLOR = `
   #endif
 `;
 
+/** Monuments at night: a warm floodlight on their own colours, strongest at the foot. */
+const FLOODLIGHT = `
+  totalEmissiveRadiance += diffuseColor.rgb * uFloodColor * uFlood *
+    mix(1.1, 0.55, clamp(vWorld.y / 180.0, 0.0, 1.0));
+`;
+
+/** Night windows: a grid of cells on walls (3.2 m floors, 4 m bays), lit per cell. */
+const WINDOWS = `
+  if (uNight > 0.01 && abs(vWorldN.y) < 0.3) {
+    vec2 t = normalize(vec2(-vWorldN.z, vWorldN.x));
+    float along = dot(vWorld.xz, t);
+    vec2 cell = vec2(floor(along / 4.0), floor((vWorld.y - 1.0) / 3.2));
+    vec2 f = vec2(fract(along / 4.0), fract((vWorld.y - 1.0) / 3.2));
+    float inWin = step(0.28, f.x) * step(f.x, 0.72) * step(0.3, f.y) * step(f.y, 0.78);
+    float lit = step(hash12(cell + seed * 97.0), uLit) * step(1.0, cell.y);
+    totalEmissiveRadiance += uWindow * inWin * lit * uNight * 1.6;
+  }
+`;
+
 function buildings(
   name: "buildings" | "landmarks" = "buildings",
 ): MeshLambertMaterial {
@@ -121,16 +143,7 @@ function buildings(
       .replace(
         "#include <emissivemap_fragment>",
         `#include <emissivemap_fragment>
-        // Night windows: a grid of cells on walls (3.2 m floors, 4 m bays), lit per cell.
-        if (uNight > 0.01 && abs(vWorldN.y) < 0.3) {
-          vec2 t = normalize(vec2(-vWorldN.z, vWorldN.x));
-          float along = dot(vWorld.xz, t);
-          vec2 cell = vec2(floor(along / 4.0), floor((vWorld.y - 1.0) / 3.2));
-          vec2 f = vec2(fract(along / 4.0), fract((vWorld.y - 1.0) / 3.2));
-          float inWin = step(0.28, f.x) * step(f.x, 0.72) * step(0.3, f.y) * step(f.y, 0.78);
-          float lit = step(hash12(cell + seed * 97.0), uLit) * step(1.0, cell.y);
-          totalEmissiveRadiance += uWindow * inWin * lit * uNight * 1.6;
-        }`,
+        ${name === "landmarks" ? FLOODLIGHT : WINDOWS}`,
       );
   });
 }
@@ -190,7 +203,7 @@ function trees(): MeshLambertMaterial {
 const cache = new Map<TileGroup, Material>();
 const makers: Record<TileGroup, () => Material> = {
   buildings: () => buildings(),
-  // Hero landmarks look like buildings until C13 floodlights them at night.
+  // Hero and OSM-parts landmarks: buildings by day, floodlit (no windows) at night.
   landmarks: () => buildings("landmarks"),
   ground,
   water,
