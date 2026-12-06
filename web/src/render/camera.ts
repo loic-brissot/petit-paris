@@ -1,5 +1,5 @@
-// Constrained orbit camera (docs/M1-PLAN.md §2): free yaw, pitch 25–60°, view width ≈ 150 m – 3 km,
-// pan clamped to the slice + margin, inertia on mouse and touch.
+// Constrained orbit camera (docs/M1-PLAN.md §2, M2-PLAN.md §2): free yaw, pitch 25–60°, view width
+// 150 m – 12 km (all of Paris on a phone), pan clamped to the area + 1 km, inertia on mouse and touch.
 //
 // Mouse: left-drag pans (grab the ground), right/middle-drag or shift/ctrl+left rotates, wheel zooms
 // towards the cursor. Touch: one finger pans, two fingers pinch-zoom, twist rotates, and move
@@ -17,7 +17,7 @@ import {
 export const PITCH_MIN = 25;
 export const PITCH_MAX = 60;
 export const WIDTH_MIN = 150;
-export const WIDTH_MAX = 3000;
+export const WIDTH_MAX = 12000;
 const FRICTION = 4.5; // 1/s, inertia decay
 const GROUND = new Plane(new Vector3(0, 1, 0), 0);
 

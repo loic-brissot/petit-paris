@@ -54,6 +54,18 @@ All 60 initial tile files arrive within 0.23 s of the page (local). Synthetic ti
 be measured in the agent's browser (a hidden pane runs about 1 fps); the real-device checks below
 cover it.
 
+## City scale (C10)
+
+Three levels (`src/data/tiles.ts`): `lod0` within the governor's `lodNear` (camera distance, 1.4 km on
+medium), `lod1` beyond, and per 2 km supertile `lod2` beyond `lodFar` = 2.86 × `lodNear` (4 km on
+medium). A supertile switches as a whole, once its new level has loaded, with a 0.6 s dithered
+cross-fade (no transparency). Nothing past the fog's far plane is drawn or loaded. Decoded meshes are
+capped at 150 MB on phones, 400 MB elsewhere; past it the least recently used hidden files are dropped.
+`?perf` rows: "levels" (supertiles on LOD2 / on tiles), "tile MB" (downloaded, held), "tiles" (evicted).
+
+Synthetic build (4 supertiles, desktop, high tier): width 12 km → 30 draw calls, 39 k triangles, all
+four supertiles on LOD2. The city-wide numbers wait for the first Paris world build.
+
 ## Real-device checks (to do by hand)
 
 On **iPhone 12 (Safari)** and **Pixel 6a (Chrome)**, at the deployed URL with `?perf`:

@@ -7,6 +7,7 @@ import {
   Color,
   type Material,
   MeshLambertMaterial,
+  Vector2,
   type WebGLProgramParametersWithUniforms,
 } from "three";
 import type { TileGroup } from "../data/formats";
@@ -26,11 +27,22 @@ export const shared = {
 
 type Patch = (shader: WebGLProgramParametersWithUniforms) => void;
 
-function lambert(name: string, patch: Patch): MeshLambertMaterial {
-  const m = new MeshLambertMaterial({ vertexColors: true });
+/** Keep every fragment: the `uFade` window of a material that is not fading. */
+const NO_FADE = new Vector2(0, 2);
+
+/**
+ * Install the shader patch on `m`. Every material gets its own `uFade` window `(lo, hi)`: a fragment
+ * is kept when its screen-space dither value lies in `[lo, hi)`. Shared materials keep everything;
+ * a level fading in uses `(0, a)` and the one it replaces `(a, 1)`, so the two dissolve into each
+ * other with no overlap (no z-fighting, no transparency sorting).
+ */
+function install(m: MeshLambertMaterial, name: string, patch: Patch): void {
   m.name = name;
+  const uFade = { value: NO_FADE.clone() };
+  m.userData.uFade = uFade;
+  m.userData.patch = patch;
   m.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, shared);
+    Object.assign(shader.uniforms, shared, { uFade });
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -49,6 +61,7 @@ function lambert(name: string, patch: Patch): MeshLambertMaterial {
       varying vec3 vWorldN;
       uniform float uTime, uNight, uLit, uXray;
       uniform vec3 uWindow;
+      uniform vec2 uFade;
       float hash12(vec2 p) {
         vec3 p3 = fract(vec3(p.xyx) * 0.1031);
         p3 += dot(p3, p3.yzx + 33.33);
@@ -61,10 +74,22 @@ function lambert(name: string, patch: Patch): MeshLambertMaterial {
                    mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
       }`,
     );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <clipping_planes_fragment>",
+      `#include <clipping_planes_fragment>
+      // LOD cross-fade: interleaved gradient noise (stable per pixel).
+      float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      if (dither < uFade.x || dither >= uFade.y) discard;`,
+    );
     patch(shader);
   };
-  // Distinct cache keys so three compiles one program per patch.
+  // Distinct cache keys so three compiles one program per patch (fade clones share it).
   m.customProgramCacheKey = () => `pp-${name}`;
+}
+
+function lambert(name: string, patch: Patch): MeshLambertMaterial {
+  const m = new MeshLambertMaterial({ vertexColors: true });
+  install(m, name, patch);
   return m;
 }
 
@@ -79,8 +104,10 @@ const OPAQUE_COLOR = `
   #endif
 `;
 
-function buildings(): MeshLambertMaterial {
-  return lambert("buildings", (s) => {
+function buildings(
+  name: "buildings" | "landmarks" = "buildings",
+): MeshLambertMaterial {
+  return lambert(name, (s) => {
     s.fragmentShader = s.fragmentShader
       .replace(
         "#include <color_fragment>",
@@ -162,9 +189,9 @@ function trees(): MeshLambertMaterial {
 
 const cache = new Map<TileGroup, Material>();
 const makers: Record<TileGroup, () => Material> = {
-  buildings,
+  buildings: () => buildings(),
   // Hero landmarks look like buildings until C13 floodlights them at night.
-  landmarks: buildings,
+  landmarks: () => buildings("landmarks"),
   ground,
   water,
   trees,
@@ -183,6 +210,43 @@ export function tileMaterial(group: TileGroup): Material {
 
 export const allTileMaterials = (): Material[] => [...cache.values()];
 
+/** Fade clones not in use, by group; and every clone ever made (x-ray applies to them too). */
+const fadePool = new Map<TileGroup, MeshLambertMaterial[]>();
+const fadeAll = new Set<MeshLambertMaterial>();
+
+/**
+ * A private copy of a group's material with its own fade window, for one mesh while it fades.
+ * Same program as the shared one. Give it back with `releaseFade`.
+ */
+export function fadeMaterial(group: TileGroup): MeshLambertMaterial {
+  const pooled = fadePool.get(group)?.pop();
+  if (pooled) return pooled;
+  const base = tileMaterial(group) as MeshLambertMaterial;
+  const m = new MeshLambertMaterial({ vertexColors: true });
+  install(m, group, base.userData.patch as Patch);
+  m.userData.group = group;
+  if (xrayOn) applyXray(m, true);
+  fadeAll.add(m);
+  return m;
+}
+
+export function releaseFade(m: MeshLambertMaterial): void {
+  const g = m.userData.group as TileGroup;
+  let list = fadePool.get(g);
+  if (!list) fadePool.set(g, (list = []));
+  list.push(m);
+}
+
+/**
+ * Set a fade material's window for a level at opacity `a` (0…1): rising levels take the low end of
+ * the dither range, falling ones the high end, so a pair fading together never overlaps.
+ */
+export function setFade(m: Material, a: number, rising: boolean): void {
+  const u = (m.userData.uFade as { value: Vector2 }).value;
+  if (rising) u.set(0, a);
+  else u.set(1 - a, 2);
+}
+
 export const underlayColor = new Color(GROUND.street);
 
 let xrayOn = false;
@@ -190,8 +254,8 @@ let xrayOn = false;
 function applyXray(m: Material, on: boolean): void {
   m.transparent = on;
   // The ground must not hide what is under it; buildings keep depth so they sort.
-  m.depthWrite = !on || m.name === "buildings";
-  if (!cache.has(m.name as TileGroup)) m.opacity = on ? 0.62 : 1;
+  m.depthWrite = !on || m.name === "buildings" || m.name === "landmarks";
+  if (!(m.name in makers)) m.opacity = on ? 0.62 : 1;
   m.needsUpdate = true;
 }
 
@@ -199,5 +263,5 @@ function applyXray(m: Material, on: boolean): void {
 export function setXray(on: boolean, extra: Material[] = []): void {
   xrayOn = on;
   shared.uXray.value = on ? 1 : 0;
-  for (const m of [...cache.values(), ...extra]) applyXray(m, on);
+  for (const m of [...cache.values(), ...fadeAll, ...extra]) applyXray(m, on);
 }

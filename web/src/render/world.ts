@@ -60,7 +60,7 @@ export class World {
     this.sun.position.set(-600, 1000, 400);
     // Paper under and around the tiles, so the map never ends in a void.
     this.underlay = new Mesh(
-      new PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2),
+      new PlaneGeometry(400000, 400000).rotateX(-Math.PI / 2),
       new MeshLambertMaterial({ color: GROUND.street }),
     );
     this.underlay.name = "underlay";
