@@ -2,20 +2,24 @@
 <html lang="fr">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
     <meta
       name="description"
       content="Paris en miniature, en (presque) temps réel."
     />
+    <meta name="theme-color" content="#f6efe4" />
     <title>Petit Paris</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <canvas id="scene"></canvas>
-    <div class="overlay">
+    <header class="brand">
       <h1>Petit Paris</h1>
-      <p id="tagline"></p>
-    </div>
+      <p id="status" role="status"></p>
+    </header>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

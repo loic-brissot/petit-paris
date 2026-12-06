@@ -1,0 +1,377 @@
+// Constrained orbit camera (docs/M1-PLAN.md §2): free yaw, pitch 25–60°, view width ≈ 150 m – 3 km,
+// pan clamped to the slice + margin, inertia on mouse and touch.
+//
+// Mouse: left-drag pans (grab the ground), right/middle-drag or shift/ctrl+left rotates, wheel zooms
+// towards the cursor. Touch: one finger pans, two fingers pinch-zoom, twist rotates, and move
+// vertically together to tilt. Keyboard: arrows/WASD pan, +/- zoom, Q/E rotate, R/F tilt.
+
+import {
+  MathUtils,
+  PerspectiveCamera,
+  Plane,
+  Raycaster,
+  Vector2,
+  Vector3,
+} from "three";
+
+export const PITCH_MIN = 25;
+export const PITCH_MAX = 60;
+export const WIDTH_MIN = 150;
+export const WIDTH_MAX = 3000;
+const FRICTION = 4.5; // 1/s, inertia decay
+const GROUND = new Plane(new Vector3(0, 1, 0), 0);
+
+export interface Bounds {
+  /** three.js x / z extents of the pannable area. */
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface RigState {
+  x: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  width: number;
+}
+
+export class CameraRig {
+  readonly camera: PerspectiveCamera;
+  /** Target on the ground (three.js x, z). */
+  readonly target = new Vector3();
+  yaw = -0.35; // radians, 0 = looking north
+  pitch = 45; // degrees above the horizon
+  width = 1800; // metres across the view at the target
+  bounds: Bounds = { minX: -2000, maxX: 2000, minZ: -2000, maxZ: 2000 };
+  /** Called on any user interaction (e.g. to stop following). */
+  onUserInput: (() => void) | null = null;
+  /** Set while following a mover: the rig eases its target there each frame. */
+  follow: (() => Vector3 | null) | null = null;
+
+  private vel = new Vector3(); // pan velocity, m/s
+  private yawVel = 0;
+  private zoomVel = 0; // d(ln width)/dt
+  private pointers = new Map<
+    number,
+    { x: number; y: number; button: number; shift: boolean }
+  >();
+  private grab: Vector3 | null = null;
+  private lastMove = 0;
+  private gesture: { dist: number; angle: number; midY: number } | null = null;
+  private keys = new Set<string>();
+  private fly: { from: RigState; to: RigState; t: number; dur: number } | null =
+    null;
+  private ray = new Raycaster();
+  private ndc = new Vector2();
+  private changed = true;
+
+  constructor(private readonly el: HTMLElement) {
+    this.camera = new PerspectiveCamera(30, 1, 5, 20000);
+    el.addEventListener("pointerdown", this.onDown);
+    el.addEventListener("pointermove", this.onMove);
+    el.addEventListener("pointerup", this.onUp);
+    el.addEventListener("pointercancel", this.onUp);
+    el.addEventListener("wheel", this.onWheel, { passive: false });
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    window.addEventListener("keydown", (e) => {
+      if ((e.target as HTMLElement).closest?.("input, button, select")) return;
+      this.keys.add(e.key.toLowerCase());
+    });
+    window.addEventListener("keyup", (e) =>
+      this.keys.delete(e.key.toLowerCase()),
+    );
+    window.addEventListener("blur", () => this.keys.clear());
+    el.style.touchAction = "none";
+  }
+
+  setAspect(aspect: number): void {
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+    this.changed = true;
+  }
+
+  state(): RigState {
+    return {
+      x: this.target.x,
+      z: this.target.z,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      width: this.width,
+    };
+  }
+
+  set(s: Partial<RigState>): void {
+    if (s.x !== undefined) this.target.x = s.x;
+    if (s.z !== undefined) this.target.z = s.z;
+    if (s.yaw !== undefined) this.yaw = s.yaw;
+    if (s.pitch !== undefined) this.pitch = s.pitch;
+    if (s.width !== undefined) this.width = s.width;
+    this.clamp();
+    this.changed = true;
+  }
+
+  /** Animate to a state over `dur` seconds. */
+  flyTo(to: Partial<RigState>, dur = 1.2): void {
+    const from = this.state();
+    this.fly = { from, to: { ...from, ...to }, t: 0, dur };
+  }
+
+  /** Horizontal field of view in radians. */
+  hfov(): number {
+    const v = MathUtils.degToRad(this.camera.fov);
+    return 2 * Math.atan(Math.tan(v / 2) * this.camera.aspect);
+  }
+
+  /**
+   * Camera distance for the view width. "Width" is the extent along the screen's long axis, so a
+   * portrait phone sees as much city (top to bottom) as a landscape desktop.
+   */
+  distance(): number {
+    const fov = Math.max(this.hfov(), MathUtils.degToRad(this.camera.fov));
+    return this.width / 2 / Math.tan(fov / 2);
+  }
+
+  /** Advance inertia, keys, fly-to and follow; place the camera. Returns true if the view moved. */
+  update(dt: number): boolean {
+    dt = Math.min(dt, 0.1);
+    const decay = Math.exp(-FRICTION * dt);
+    if (this.fly) {
+      const f = this.fly;
+      f.t += dt;
+      const u = Math.min(1, f.t / f.dur);
+      const e = u * u * (3 - 2 * u);
+      // Zoom in log space; yaw the short way round.
+      let dy = f.to.yaw - f.from.yaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      this.set({
+        x: MathUtils.lerp(f.from.x, f.to.x, e),
+        z: MathUtils.lerp(f.from.z, f.to.z, e),
+        yaw: f.from.yaw + dy * e,
+        pitch: MathUtils.lerp(f.from.pitch, f.to.pitch, e),
+        width: Math.exp(
+          MathUtils.lerp(Math.log(f.from.width), Math.log(f.to.width), e),
+        ),
+      });
+      if (u >= 1) this.fly = null;
+    }
+    if (this.follow) {
+      const p = this.follow();
+      if (p) {
+        const k = 1 - Math.exp(-6 * dt);
+        this.target.x += (p.x - this.target.x) * k;
+        this.target.z += (p.z - this.target.z) * k;
+        this.changed = true;
+      }
+    }
+    this.applyKeys(dt);
+    if (this.pointers.size === 0) {
+      if (this.vel.lengthSq() > 1e-4) {
+        this.target.addScaledVector(this.vel, dt);
+        this.vel.multiplyScalar(decay);
+        this.changed = true;
+      }
+      if (Math.abs(this.yawVel) > 1e-4) {
+        this.yaw += this.yawVel * dt;
+        this.yawVel *= decay;
+        this.changed = true;
+      }
+      if (Math.abs(this.zoomVel) > 1e-4) {
+        this.width *= Math.exp(this.zoomVel * dt);
+        this.zoomVel *= decay;
+        this.changed = true;
+      }
+    }
+    this.clamp();
+    const moved = this.changed;
+    this.place();
+    this.changed = false;
+    return moved;
+  }
+
+  private place(): void {
+    const d = this.distance();
+    const p = MathUtils.degToRad(this.pitch);
+    const c = this.camera;
+    c.position.set(
+      this.target.x - Math.sin(this.yaw) * Math.cos(p) * d,
+      Math.sin(p) * d,
+      this.target.z + Math.cos(this.yaw) * Math.cos(p) * d,
+    );
+    c.lookAt(this.target);
+    c.near = Math.max(2, d * 0.05);
+    c.far = d * 6 + 4000;
+    c.updateProjectionMatrix();
+    c.updateMatrixWorld();
+  }
+
+  private clamp(): void {
+    const b = this.bounds;
+    this.target.x = MathUtils.clamp(this.target.x, b.minX, b.maxX);
+    this.target.z = MathUtils.clamp(this.target.z, b.minZ, b.maxZ);
+    this.target.y = 0;
+    this.pitch = MathUtils.clamp(this.pitch, PITCH_MIN, PITCH_MAX);
+    this.width = MathUtils.clamp(this.width, WIDTH_MIN, WIDTH_MAX);
+  }
+
+  /** Ground point under a client-space position, with the current camera. */
+  groundAt(cx: number, cy: number, out = new Vector3()): Vector3 | null {
+    const r = this.el.getBoundingClientRect();
+    this.ndc.set(
+      ((cx - r.left) / r.width) * 2 - 1,
+      -((cy - r.top) / r.height) * 2 + 1,
+    );
+    this.place();
+    this.ray.setFromCamera(this.ndc, this.camera);
+    return this.ray.ray.intersectPlane(GROUND, out);
+  }
+
+  private interacted(): void {
+    this.fly = null;
+    this.onUserInput?.();
+  }
+
+  private onDown = (e: PointerEvent): void => {
+    this.el.setPointerCapture(e.pointerId);
+    this.pointers.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+      button: e.button,
+      shift: e.shiftKey || e.ctrlKey || e.metaKey,
+    });
+    this.vel.set(0, 0, 0);
+    this.yawVel = 0;
+    this.zoomVel = 0;
+    this.startGesture();
+  };
+
+  private startGesture(): void {
+    const pts = [...this.pointers.values()];
+    this.grab = null;
+    this.gesture = null;
+    if (pts.length === 1) {
+      const p = pts[0]!;
+      if (p.button === 0 && !p.shift) this.grab = this.groundAt(p.x, p.y);
+    } else if (pts.length >= 2) {
+      const [a, b] = pts as [(typeof pts)[0], (typeof pts)[0]];
+      this.gesture = {
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
+        angle: Math.atan2(b.y - a.y, b.x - a.x),
+        midY: (a.y + b.y) / 2,
+      };
+      this.grab = this.groundAt((a.x + b.x) / 2, (a.y + b.y) / 2);
+    }
+    this.lastMove = performance.now();
+  }
+
+  private onMove = (e: PointerEvent): void => {
+    const p = this.pointers.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x;
+    const dy = e.clientY - p.y;
+    if (dx === 0 && dy === 0) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    const now = performance.now();
+    const dt = Math.max(1, now - this.lastMove) / 1000;
+    this.lastMove = now;
+    this.interacted();
+    const pts = [...this.pointers.values()];
+    if (pts.length === 1) {
+      if (this.grab) {
+        const before = this.target.clone();
+        this.dragTo(p.x, p.y);
+        const v = this.target.clone().sub(before).divideScalar(dt);
+        this.vel.lerp(v, 0.5);
+      } else {
+        const yawRate = -dx * 0.006;
+        this.yaw += yawRate;
+        this.pitch += dy * 0.25;
+        this.yawVel = MathUtils.lerp(this.yawVel, yawRate / dt, 0.5);
+      }
+    } else if (pts.length >= 2 && this.gesture) {
+      const [a, b] = pts as [(typeof pts)[0], (typeof pts)[0]];
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      const midY = (a.y + b.y) / 2;
+      const g = this.gesture;
+      const scale = g.dist / Math.max(dist, 1);
+      this.width *= scale;
+      let da = angle - g.angle;
+      da = Math.atan2(Math.sin(da), Math.cos(da));
+      this.yaw -= da;
+      this.pitch += (midY - g.midY) * 0.2;
+      this.zoomVel = MathUtils.lerp(this.zoomVel, Math.log(scale) / dt, 0.5);
+      this.yawVel = MathUtils.lerp(this.yawVel, -da / dt, 0.5);
+      g.dist = dist;
+      g.angle = angle;
+      g.midY = midY;
+      this.clamp();
+      if (this.grab) this.dragTo((a.x + b.x) / 2, (a.y + b.y) / 2);
+    }
+    this.changed = true;
+  };
+
+  /** Move the target so the grabbed ground point sits under the cursor again. */
+  private dragTo(cx: number, cy: number): void {
+    if (!this.grab) return;
+    const at = this.groundAt(cx, cy);
+    if (!at) return;
+    this.target.x += this.grab.x - at.x;
+    this.target.z += this.grab.z - at.z;
+    this.clamp();
+  }
+
+  private onUp = (e: PointerEvent): void => {
+    this.pointers.delete(e.pointerId);
+    // A pause before release kills the fling.
+    if (performance.now() - this.lastMove > 80) {
+      this.vel.set(0, 0, 0);
+      this.yawVel = 0;
+      this.zoomVel = 0;
+    }
+    this.startGesture();
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.interacted();
+    const k = e.deltaMode === 1 ? 0.05 : 0.0015;
+    const before = this.groundAt(e.clientX, e.clientY);
+    this.width *= Math.exp(e.deltaY * k);
+    this.clamp();
+    const after = this.groundAt(e.clientX, e.clientY);
+    if (before && after) {
+      this.target.x += before.x - after.x;
+      this.target.z += before.z - after.z;
+    }
+    this.clamp();
+    this.changed = true;
+  };
+
+  private applyKeys(dt: number): void {
+    if (this.keys.size === 0) return;
+    const k = this.keys;
+    const pan = this.width * 0.6 * dt;
+    const f = new Vector3(Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const r = new Vector3(Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    const fw =
+      (k.has("arrowup") || k.has("w") ? 1 : 0) -
+      (k.has("arrowdown") || k.has("s") ? 1 : 0);
+    const rt =
+      (k.has("arrowright") || k.has("d") ? 1 : 0) -
+      (k.has("arrowleft") || k.has("a") ? 1 : 0);
+    const zm =
+      (k.has("-") || k.has("_") ? 1 : 0) - (k.has("+") || k.has("=") ? 1 : 0);
+    const rot = (k.has("e") ? 1 : 0) - (k.has("q") ? 1 : 0);
+    const tilt = (k.has("r") ? 1 : 0) - (k.has("f") ? 1 : 0);
+    if (!(fw || rt || zm || rot || tilt)) return;
+    this.interacted();
+    this.target.addScaledVector(f, fw * pan).addScaledVector(r, rt * pan);
+    this.width *= Math.exp(zm * 1.2 * dt);
+    this.yaw += rot * 1.2 * dt;
+    this.pitch += tilt * 30 * dt;
+    this.changed = true;
+  }
+}
