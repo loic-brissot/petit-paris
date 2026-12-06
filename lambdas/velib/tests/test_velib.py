@@ -214,3 +214,34 @@ def test_stale_snapshot_writes_nothing(s3: FakeS3) -> None:
     assert not feed.is_stale(None, T1)
     assert not feed.is_stale({"t": T1}, T1)
     assert not feed.is_stale({"t": T1}, T1 - feed.STALE_MAX_S)  # a reset, not a stale copy
+
+
+def test_glitch_snapshot_is_skipped(s3: FakeS3, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-06 06:08Z: GBFS reported every station empty for one minute, then restored it."""
+    # The 6-station sample has 3 genuine changes (50 %): scale the thresholds to it.
+    monkeypatch.setattr(feed, "GLITCH_MIN_STATIONS", 5)
+    monkeypatch.setattr(feed, "GLITCH_FRACTION", 0.6)
+    store = handler.Store(s3, "b")
+    handler.run(store, fetcher(STATUS_1), now=T1 + 20)
+    good = dict(s3.objects)
+
+    broken = copy.deepcopy(STATUS_2)
+    for st in broken["data"]["stations"]:
+        st["num_bikes_available_types"] = [{"mechanical": 0}, {"ebike": 0}]
+    r = handler.run(store, fetcher(broken), now=T2 + 20)
+    assert r["glitch"] and s3.objects == good
+
+    r = handler.run(store, fetcher(STATUS_2), now=T2 + 80)  # restored: diffs against STATUS_1
+    assert r["events"] == 3
+
+    # A change that persists past the gap is accepted, without events.
+    r = handler.run(store, fetcher(broken), now=T2 + 80 + feed.DIFF_MAX_GAP_S + 1)
+    assert r["events"] == 0 and "glitch" not in r
+
+
+def test_normal_churn_is_not_a_glitch() -> None:
+    prev = {"t": 0, "fetched": 0, "s": [[5, 5, 5]] * 100}
+    s = [[5, 5, 5]] * 80 + [[4, 5, 6]] * 20
+    assert not feed.is_glitch(prev, s, now=60)
+    assert feed.is_glitch(prev, [[5, 5, 5]] * 79 + [[4, 5, 6]] * 21, now=60)
+    assert not feed.is_glitch(prev, [[0, 0, 0]] * 100, now=feed.DIFF_MAX_GAP_S + 1)

@@ -12,6 +12,8 @@ STATIONS_MAX_AGE_S = 3600  # stations.json is refreshed hourly...
 UNKNOWN_RETRY_S = 300  # ...or sooner when station_status has ids it does not know yet
 DIFF_MAX_GAP_S = 600  # don't diff against a snapshot older than this (would invent mass events)
 STALE_MAX_S = 600  # a snapshot up to this much older than the stored one is a stale CDN copy
+GLITCH_FRACTION = 0.2  # normal: ~1-5 % of stations change per minute; a feed glitch: ~all of them
+GLITCH_MIN_STATIONS = 20
 
 Row = list[Any]  # [id, code, name, x, y, capacity]
 
@@ -76,6 +78,17 @@ def is_stale(prev: dict | None, t: int) -> bool:
     """The GBFS CDN sometimes serves an older snapshot than the one already stored. Diffing it
     would invent a +n/-n event pair per changed station, so such a run writes nothing."""
     return prev is not None and prev["t"] - STALE_MAX_S < t < prev["t"]
+
+
+def is_glitch(prev: dict | None, s: list[list[int] | None], now: int) -> bool:
+    """GBFS sometimes publishes a broken snapshot for a minute (e.g. every station empty) and then
+    restores it. Diffing it would invent a departure/arrival pair at almost every station. Such a
+    snapshot is skipped. If it persists past DIFF_MAX_GAP_S, it is accepted without events."""
+    if prev is None or now - prev["fetched"] > DIFF_MAX_GAP_S:
+        return False
+    pairs = [(a, b) for a, b in zip(prev["s"], s, strict=False) if a is not None and b is not None]
+    changed = sum(a[0] != b[0] or a[1] != b[1] for a, b in pairs)
+    return len(pairs) >= GLITCH_MIN_STATIONS and changed > GLITCH_FRACTION * len(pairs)
 
 
 def diff(

@@ -75,6 +75,8 @@ def run(store: Store, fetch: Fetch, now: int, prefix: str = "live/velib/") -> di
     prev = live.load_velib_latest(raw) if raw else None
     if feed.is_stale(prev, t):
         return {"t": t, "stations": len(ids), "stale": True, "stationsRefreshed": refreshed}
+    if feed.is_glitch(prev, s, now):
+        return {"t": t, "stations": len(ids), "glitch": True, "stationsRefreshed": refreshed}
     events = feed.diff(prev, s, reported, t, now)
 
     # History before latest: if a write fails, the next run diffs against the old latest again.
