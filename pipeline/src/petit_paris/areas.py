@@ -4,8 +4,11 @@ bake bbox (the tiles + a margin) from which transit, graphs and routes are baked
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 
-from .geo import TILE_SIZE, Tile, l93_to_wgs84
+import shapely
+
+from .geo import TILE_SIZE, Tile, l93_to_wgs84, wgs84_to_l93
 
 
 @dataclass(frozen=True)
@@ -58,3 +61,26 @@ def get_area(name: str) -> Area:
         return AREAS[name]
     except KeyError:
         raise SystemExit(f"unknown area {name!r}; known: {', '.join(AREAS)}") from None
+
+
+# Paris Centre limited-traffic zone (ZTL, in force since 4 Nov 2024): 1er–4e, through traffic
+# banned, so a car may only enter when its trip starts or ends inside. Hand-traced outline of the
+# four arrondissements (lon, lat), clockwise from the Concorde; the south side follows the Seine
+# around both islands.
+ZTL_PARIS_CENTRE_LONLAT = (
+    (2.3205, 48.8650), (2.3245, 48.8700), (2.3350, 48.8715), (2.3449, 48.8703),
+    (2.3515, 48.8697), (2.3637, 48.8674), (2.3668, 48.8630), (2.3685, 48.8570),
+    (2.3691, 48.8531), (2.3660, 48.8495), (2.3569, 48.8497), (2.3478, 48.8525),
+    (2.3441, 48.8535), (2.3410, 48.8562), (2.3375, 48.8578), (2.3311, 48.8600),
+    (2.3199, 48.8622),
+)  # fmt: skip
+# The boundary arteries (quays, grands boulevards, Henri-IV, Beaumarchais) stay open to through
+# traffic: the zone used for routing is the outline shrunk by this margin.
+ZTL_BOUNDARY_MARGIN = 80.0
+
+
+@cache
+def ztl_paris_centre() -> shapely.Polygon:
+    """The ZTL as a Lambert-93 polygon, boundary arteries excluded."""
+    ring = [wgs84_to_l93(lon, lat) for lon, lat in ZTL_PARIS_CENTRE_LONLAT]
+    return shapely.Polygon(ring).buffer(-ZTL_BOUNDARY_MARGIN)
