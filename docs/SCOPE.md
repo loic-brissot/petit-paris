@@ -155,16 +155,19 @@ pure-function determinism. Deterministic traffic-light cycles plus lane offsets 
   feed: `velib` (1 min), `weather` (15 min), later `prim` (~90 s, held under the 1,000/day quota).
   Road and bike counts are D-1, so the weekly pipeline in GitHub Actions refreshes them, not a Lambda.
 - **IAM (least privilege)**:
-  - GitHub OIDC provider. Roles scoped by `sub` claim (repo + branch/environment):
-    `ci-tf-plan` (read-only, PRs), `ci-tf-apply` (main only), `ci-deploy-site` (PutObject `site/*` +
-    CloudFront invalidation), `ci-publish-assets` (PutObject `assets/*`).
+  - `infra/bootstrap` (admin, once): state bucket, GitHub OIDC provider, permissions boundary, and the
+    `petit-paris` role. That role applies `infra/prod` from a laptop and can only create roles named
+    `petit-paris-*` that carry the boundary. It can't modify itself.
+  - CI gets one OIDC role per job, trusted only for `repo:loic-brissot/petit-paris:ref:refs/heads/main`.
+    M0 has `petit-paris-ci-deploy` (write `site/*`, invalidate CloudFront). A `petit-paris-ci-publish-assets`
+    role (write `assets/*`) comes with the pipeline in M1. Terraform runs locally, not in CI.
   - One execution role per Lambda: `s3:PutObject` on `live/<feed>/*` only, `ssm:GetParameter` on its
     own key only, its own log group.
   - A **permissions boundary** applied to every project role, and project tag on all resources.
 - **Secrets**: the PRIM API key lives in SSM Parameter Store as a `SecureString` at
   `/petit-paris/prod/prim/api-key` (`eu-west-3`, standard tier = free, encrypted with the AWS-managed
-  `aws/ssm` key). OpenTofu declares the parameter with a placeholder and `ignore_changes = [value]`, so the
-  real value is set once by hand and never enters tfstate or git. Only the `prim` Lambda role may
+  `aws/ssm` key). Terraform does **not** manage it (it would store the value in tfstate): it is created
+  once by hand with `aws ssm put-parameter` (see `infra/prod/README.md`). Only the `prim` Lambda role may
   `ssm:GetParameter` it. For local development, keep it in the macOS Keychain or a git-ignored `.env.local`.
   `gitleaks` runs in pre-commit to catch accidental commits.
 - **Ops**: log retention 14 days, Lambda error alarm, **AWS Budgets alerts at €5 and €10**.
@@ -194,15 +197,15 @@ petit-paris/
   web/        Vite + TS + Three.js app (renderer, sim worker, UI, i18n)
   pipeline/   Python (uv): ingest → clean → bake tiles/timelines/route libraries
   lambdas/    Python live-feed functions (shared lib with pipeline)
-  infra/      OpenTofu: bootstrap/, modules/, envs/prod
+  infra/      Terraform/OpenTofu: bootstrap/ (admin, once), prod/ (petit-paris role)
   docs/       this file, ADRs, data-licence notes
   .github/    CI, weekly pipeline, deploy workflows (OIDC)
 ```
 
 ## 9. Milestones
 
-- **M0, Foundations**: repo, CI, OpenTofu bootstrap + IAM, CloudFront hello-world, pipeline skeleton,
-  coordinate/tile conventions.
+- **M0, Foundations** ✅ (2026-12-06): repo, CI, Terraform bootstrap + IAM, CloudFront hello-world, pipeline
+  skeleton, coordinate/tile conventions.
 - **M1, Vertical slice** (~1er/4e: Châtelet, Île de la Cité, Seine): stylised buildings, Seine,
   streets, metro/RER x-ray, Vélib' live, cars/bikes/pedestrians, time scrub, inspect/follow,
   day/night + weather, FR/EN, deployed.
