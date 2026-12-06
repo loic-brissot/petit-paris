@@ -402,7 +402,7 @@ stations that leave the feed stay, with `capacity` 0. `latest.json` and history 
 
 | Key | Type | Meaning |
 |---|---|---|
-| `t` | int | GBFS `station_status.last_updated` |
+| `t` | int | GBFS `station_status.last_updated` (Vélib' names it `lastUpdatedOther`) |
 | `s[k]` | `[mech, ebike, docks]` ints, or `null` | Station `k` of `stations.json`: `num_bikes_available_types` mechanical / ebike, `num_docks_available`. `null` if absent from `station_status` |
 
 `s.length` may exceed the client's `stations.json` length (a station was appended): refetch
@@ -418,7 +418,7 @@ Date and hour are **UTC**. Contains events with `t` in `[HH:00, HH+1:00)` UTC.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `e[]` | `[t, station, dMech, dEbike]` ints | Count change between two consecutive snapshots. `t`: the station's `last_reported` (fallback: `last_updated`). `station`: index in `stations.json`. At least one delta ≠ 0 |
+| `e[]` | `[t, station, dMech, dEbike]` ints | Count change between two consecutive snapshots. `t`: the station's `last_reported` if it lies in `(previous t, t]`, else the new snapshot's `t` (Vélib' `last_reported` often lags by tens of minutes). `station`: index in `stations.json`. At least one delta ≠ 0 |
 
 Sorted by `(t, station)`. Deleted after 3 days (lifecycle rule).
 

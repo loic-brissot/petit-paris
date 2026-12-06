@@ -38,3 +38,6 @@ pipeline/out/
 !*.hcl.example
 !.terraform.lock.hcl
 *_override.tf
+lambdas/dist/
+# Child modules use the root lock file (terraform_validate creates one per module dir)
+infra/prod/modules/*/.terraform.lock.hcl
