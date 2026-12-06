@@ -27,4 +27,5 @@ AWS_PROFILE=personal-admin terraform apply
 
 Widen the `petit-paris` role here (and only here) when a milestone needs new services. Keep each
 widening in its own file and inline policy, e.g. `feeds.tf` (M1 live feeds: Lambda, EventBridge
-Scheduler, CloudWatch Logs and alarms, SNS, all scoped to `petit-paris-*`).
+Scheduler, CloudWatch Logs and alarms, SNS, all scoped to `petit-paris-*`) and `guard.tf` (M2 kill
+switch: read the CloudFront egress metric). The boundary in `iam.tf` caps what project roles can do.
