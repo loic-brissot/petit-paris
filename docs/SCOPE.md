@@ -216,7 +216,7 @@ petit-paris/
   day/night + weather, FR/EN, deployed.
 - **M1.1, Feedback pass** ([plan](M1.1-PLAN.md)): density ratio, car access + ZTL, water colour,
   mover meshes, Vélib' placement, landmark shapes, AZERTY. Lands before M2.
-- **M2, All of Paris (public launch)**: all tiles, all metro/RER, tram (T2, T3a, T3b), city-wide sims, search/fly-to,
+- **M2, All of Paris (public launch)** ([plan](M2-PLAN.md)): all tiles, all metro/RER, tram (T2, T3a, T3b), city-wide sims, search/fly-to,
   mobile perf pass, attribution.
 - **M3, v1.x Real-time**: PRIM delay corrections + disruption ticker.
 - **Phase 2**: petite couronne, buses + Noctilien, Transilien + mainline (hero stations), then
@@ -234,7 +234,7 @@ petit-paris/
 4. ~~PRIM account.~~ Done. Key goes into SSM once M0's infra exists (§6).
 5. ~~Licensing.~~ **Decided:** MIT code, source licences + attribution for data (§3). Confirm the
    timetable's "Licence Mobilité" label with IDFM before M2.
-6. **Before writing the M2 plan** (decide then, not now):
+6. **M2**: answered in [M2-PLAN.md](M2-PLAN.md), except the items marked *(confirm)* there. Original list:
    - Real-device results from `web/PERF.md`. They set how much of M2's perf work is needed.
    - Pipeline scale: about 700 tiles plus all metro/RER/tram trips. Check the run time and disk
      against GitHub Actions limits (6 h a job, ~14 GB disk). Can the bake shard by tile?
