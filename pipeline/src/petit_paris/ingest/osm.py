@@ -3,6 +3,7 @@ features the bake needs into GeoDataFrames (Lambert-93)."""
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -48,6 +49,19 @@ GREEN = {
     ("natural", "scrub"),
     ("natural", "grassland"),
 }
+# `building:part` tags the landmark meshes read (bake/buildings.py); numbers are parsed to floats.
+PART_TAGS = ("roof:shape", "roof:direction", "roof:orientation", "name")
+PART_METRES = {
+    "height": "height",
+    "min_height": "min_height",
+    "roof:height": "roof_height",
+}
+PART_COUNTS = {
+    "building:levels": "levels",
+    "building:min_level": "min_level",
+    "roof:levels": "roof_levels",
+}
+_NUM = re.compile(r"\s*(-?\d+(?:[.,]\d+)?)\s*(?:m|metres?)?\s*")
 POI_KEYS = ("amenity", "shop", "tourism", "leisure")
 POI_AMENITIES = {
     "restaurant",
@@ -104,6 +118,7 @@ class _Collector(osmium.SimpleHandler):
         self.green: list[dict] = []
         self.plazas: list[dict] = []
         self.trees: list[dict] = []
+        self.parts: list[dict] = []
         self.pois: list[dict] = []
 
     def node(self, n: osmium.osm.Node) -> None:
@@ -160,7 +175,8 @@ class _Collector(osmium.SimpleHandler):
         ) == "square":
             target = self.plazas
         kind = _poi_kind(t)
-        if target is None and not kind:
+        is_part = t.get("building:part") not in (None, "no")
+        if target is None and not kind and not is_part:
             return
         try:
             g = self.wkb.create_multipolygon(a)
@@ -173,6 +189,18 @@ class _Collector(osmium.SimpleHandler):
             )
         if kind:
             self.pois.append({"osm_id": oid, "kind": kind, "name": t.get("name"), "geometry": g})
+        if is_part:
+            row = {"osm_id": oid, "geometry": g}
+            row.update({k.replace(":", "_"): t.get(k) for k in PART_TAGS})
+            row.update({col: _number(t.get(k)) for k, col in PART_METRES.items()})
+            row.update({col: _number(t.get(k)) for k, col in PART_COUNTS.items()})
+            self.parts.append(row)
+
+
+def _number(v: str | None) -> float | None:
+    """'69', '12,5', '3.3 m' → float; anything else (ranges, words) → None."""
+    m = _NUM.fullmatch(v) if v else None
+    return float(m.group(1).replace(",", ".")) if m else None
 
 
 def _poi_kind(t: osmium.osm.TagList) -> str | None:
@@ -194,7 +222,8 @@ def _gdf(rows: list[dict], columns: list[str]) -> gpd.GeoDataFrame:
 
 
 def read_osm(path: Path) -> dict[str, gpd.GeoDataFrame]:
-    """Parse an OSM file (PBF or XML) into layers roads, rail, water, green, plazas, trees, pois."""
+    """Parse an OSM file (PBF or XML) into layers roads, rail, water, green, plazas, trees, parts
+    (`building:part`), pois."""
     c = _Collector()
     c.apply_file(str(path), locations=True)
     area_cols = ["osm_id", "from_way", "name"]
@@ -205,8 +234,19 @@ def read_osm(path: Path) -> dict[str, gpd.GeoDataFrame]:
         "green": _gdf(c.green, area_cols),
         "plazas": _gdf(c.plazas, area_cols),
         "trees": _gdf(c.trees, ["osm_id"]),
+        "parts": _gdf(
+            c.parts,
+            [
+                "osm_id",
+                *(k.replace(":", "_") for k in PART_TAGS),
+                *PART_METRES.values(),
+                *PART_COUNTS.values(),
+            ],
+        ),
         "pois": _gdf(c.pois, ["osm_id", "kind", "name"]),
     }
+    num = [*PART_METRES.values(), *PART_COUNTS.values()]
+    layers["parts"][num] = layers["parts"][num].astype(float)
     # POIs: one point per feature.
     pois = layers["pois"]
     pois["geometry"] = pois.geometry.representative_point()

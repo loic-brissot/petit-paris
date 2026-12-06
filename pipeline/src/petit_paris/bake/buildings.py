@@ -3,7 +3,12 @@
 lod0: one mesh per tile, every building extruded from its (lightly simplified) Apur footprint with a
 roof by `c_forme_toit`: mansard (steep brisis + flat terrasson, zinc), gable-ish hip (terracotta),
 flat (grey, green if végétal). Walls coloured by construction period, vertex AO darkens wall bases.
-lod1: footprints merged per city block, simplified, flat extrusion at the block's mean height."""
+lod1: footprints merged per city block, simplified, flat extrusion at the block's mean height.
+
+Landmarks (`c_tissu = Édifice remarquable`, BD TOPO churches, curated ones in `landmarks.py`) are
+modelled from the OSM `building:part` pieces inside their footprint (roof shapes in `roofs.py`);
+with no parts they go to Apur `h_max`, churches with a pitched roof. They are never merged into
+LOD1 blocks: every LOD keeps their silhouette."""
 
 from __future__ import annotations
 
@@ -12,11 +17,14 @@ import zlib
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import shapely
 from shapely.geometry import Polygon
 
+from .. import landmarks
 from ..geo import CITY_ORIGIN
 from .mesh import MeshBuilder, band, cap, edges, inset, walls
+from .roofs import make_roof, part_mesh
 
 
 def srgb(hex_: str) -> np.ndarray:
@@ -42,10 +50,25 @@ ROOF_COLOURS = {
     "gable": srgb("#c9785b"),  # terracotta
     "flat": srgb("#d9d6cf"),
     "green": srgb("#a8c798"),
+    "slate": srgb("#7d8996"),  # landmark pitched roofs: lead and slate
+    "copper": srgb("#9cc2ae"),  # domes: weathered copper
+}
+LANDMARK_ROOFS = {
+    "gabled": "slate",
+    "hipped": "slate",
+    "pyramidal": "slate",
+    "skillion": "slate",
+    "dome": "copper",
+    "onion": "copper",
+    "flat": "flat",
 }
 AO_BASE = 0.72  # wall-base darkening
 MANSARD_PITCH = math.radians(70)
 FLOOR = 3.0
+LEVEL = 3.2  # m per OSM building:level
+MIN_PART_AREA = 3.0  # m², smaller OSM parts are dropped
+LOD1_LANDMARK_SIMPLIFY = 1.0
+LOD1_MIN_PART_AREA = 25.0
 
 
 def wall_colour(period: int | None, tissu: str | None) -> np.ndarray:
@@ -155,7 +178,135 @@ def party_wall_heights(polys: list[Polygon], heights: np.ndarray) -> list[np.nda
     return np.split(base, np.cumsum(sizes)[:-1])
 
 
-def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35) -> MeshBuilder:
+def landmark_mask(buildings: gpd.GeoDataFrame) -> np.ndarray:
+    """Footprints modelled as landmarks: Édifice remarquable, BD TOPO churches, curated ones."""
+    m = (buildings["tissu"] == "ER").to_numpy(bool).copy()
+    if "church" in buildings:
+        m |= buildings["church"].fillna(False).to_numpy(bool)
+    return m | buildings["id"].isin(landmarks.curated_ids(buildings)).to_numpy(bool)
+
+
+def assign_parts(lm: gpd.GeoDataFrame, parts: gpd.GeoDataFrame | None) -> dict[int, list]:
+    """Landmark row index → its OSM parts, by the part's representative point (±1 m)."""
+    if parts is None or parts.empty or lm.empty:
+        return {}
+    pts = gpd.GeoDataFrame(geometry=parts.geometry.representative_point().values, index=parts.index)
+    zone = gpd.GeoDataFrame(geometry=lm.geometry.buffer(1.0).values, index=lm.index)
+    hit = gpd.sjoin(pts, zone, predicate="within", how="inner")
+    hit = hit[~hit.index.duplicated()]
+    out: dict[int, list] = {}
+    for part_idx, lm_idx in hit["index_right"].items():
+        out.setdefault(lm_idx, []).append(parts.loc[part_idx])
+    return out
+
+
+Assigned = dict  # landmark row index → list of OSM part rows
+
+
+def resolve_parts(
+    buildings: gpd.GeoDataFrame, parts: gpd.GeoDataFrame | Assigned | None
+) -> Assigned:
+    """`parts` may already be assigned (`assign_parts` over every landmark, as the tile bake does so
+    a part never lands in two tiles' landmarks) or a raw parts layer, assigned here."""
+    if isinstance(parts, dict):
+        return parts
+    return assign_parts(buildings[landmark_mask(buildings)], parts)
+
+
+def claimed_union(assigned: Assigned):
+    """Everything a landmark's parts cover (world coordinates): what a footprint's own extrusion
+    must not repeat."""
+    geoms = [_local(p.geometry).buffer(0.05) for ps in assigned.values() for p in ps]
+    return shapely.union_all(geoms) if geoms else Polygon()
+
+
+def _num(v) -> float | None:
+    return None if v is None or v != v else float(v)
+
+
+def landmark_parts(
+    parts: list,
+    total_fallback: float,
+    focus: tuple[float, float],
+    simplify: float = 0.25,
+    min_area: float = MIN_PART_AREA,
+) -> list[dict]:
+    """OSM parts → dicts (poly, z0, eave, roof) in world coordinates. A part with no `height`
+    takes `levels × 3.2 m` of wall plus its roof, else `total_fallback` as its total."""
+    out = []
+    for p in parts:
+        g = _local(p.geometry).simplify(simplify, preserve_topology=True)
+        for poly in getattr(g, "geoms", [g]):
+            if poly.geom_type != "Polygon" or poly.is_empty or poly.area < min_area:
+                continue
+            z0 = _num(p.min_height)
+            if z0 is None:
+                ml = _num(p.min_level)
+                z0 = ml * LEVEL if ml else 0.0
+            h = _num(p.height)
+            rise = _num(p.roof_height)
+            direction = _num(p.roof_direction) if _is_number(p.roof_direction) else None
+            if h is None:
+                lv = _num(p.levels)
+                if lv:
+                    wall = lv * LEVEL
+                    roof, _ = make_roof(poly, p.roof_shape, rise, z0, wall + 30, direction)
+                    h = wall + roof.rise
+                else:
+                    h = total_fallback
+            if h < z0 + 0.5:
+                continue
+            roof, eave = make_roof(poly, p.roof_shape, rise, z0, h, direction)
+            out.append({"poly": poly, "z0": z0, "eave": eave, "roof": roof, "focus": focus})
+    return out
+
+
+def _is_number(v) -> bool:
+    try:
+        float(v)
+        return v == v
+    except (TypeError, ValueError):
+        return False
+
+
+def add_landmark(mb: MeshBuilder, poly: Polygon, row, parts: list[dict], claimed,
+                 wall_base: float | np.ndarray, seed_byte: int) -> None:  # fmt: skip
+    """One landmark: its parts with their roofs, the footprint's uncovered remainder as a plain
+    extrusion; with no parts, the footprint to `h_max` (churches: with a pitched roof)."""
+    wall = MONUMENT
+    church = bool(getattr(row, "church", False))
+    h_max = _num(getattr(row, "h_max", None))
+    h_med = float(row.height)
+    if not parts and not poly.intersects(claimed):
+        h = max(h_med, h_max) if h_max else h_med
+        shape = "gabled" if church else None
+        roof, eave = make_roof(poly, shape, None, 0.0, h)
+        if roof.shape == "flat":
+            add_building(mb, poly, h, row.roof, wall, roof_colour(row.roof, row.roof_mat),
+                         seed_byte, wall_base)  # fmt: skip
+        else:
+            _add_part(mb, poly, 0.0, eave, roof, wall, seed_byte, wall_base)
+        return
+    for d in parts:
+        _add_part(mb, d["poly"], d["z0"], d["eave"], d["roof"], wall, seed_byte, 0.0, d["focus"])
+    covered = shapely.union_all([claimed, *(d["poly"].buffer(0.05) for d in parts)])
+    rest = poly.difference(covered).buffer(-0.4).buffer(0.4, join_style="mitre")
+    for g in getattr(rest, "geoms", [rest]):
+        if g.geom_type != "Polygon" or g.area < 8.0:
+            continue
+        add_building(mb, g, h_med, row.roof, wall, roof_colour(row.roof, row.roof_mat), seed_byte)
+
+
+def _add_part(mb, poly, z0, eave, roof, wall_rgb, seed_byte, wall_base, focus=None) -> None:
+    w, bottom, r = part_mesh(poly, z0, eave, roof, wall_base, focus)
+    mb.add_flat(w, rgba(wall_rgb, seed_byte, np.where(bottom, AO_BASE, 1.0)))
+    if len(r):
+        rgb = ROOF_COLOURS[LANDMARK_ROOFS[roof.shape]]
+        mb.add_flat(r, rgba(rgb, seed_byte, np.ones(r.shape[:2])))
+
+
+def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
+         parts: gpd.GeoDataFrame | Assigned | None = None) -> MeshBuilder:  # fmt: skip
     rows, polys = [], []
     for b in buildings.itertuples():
         poly = _local(b.geometry).simplify(simplify, preserve_topology=True)
@@ -163,10 +314,20 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35) -> MeshBuilder:
             continue
         rows.append(b)
         polys.append(poly)
-    heights = np.array([float(b.height) for b in rows])
+    lm_all = pd.Series(landmark_mask(buildings), index=buildings.index)
+    is_lm = lm_all.loc[[b.Index for b in rows]].to_numpy()
+    lm_parts = resolve_parts(buildings, parts)
+    claimed = claimed_union(lm_parts)
+    # A landmark's roofline is uneven: it never hides the walls of its neighbours.
+    heights = np.array([0.0 if m else float(b.height) for b, m in zip(rows, is_lm, strict=True)])
     bases = party_wall_heights(polys, heights)
     mb = MeshBuilder()
-    for b, poly, base in zip(rows, polys, bases, strict=True):
+    for b, poly, base, m in zip(rows, polys, bases, is_lm, strict=True):
+        if m:
+            focus = (poly.centroid.x, poly.centroid.y)
+            ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus)
+            add_landmark(mb, poly, b, ps, claimed, base, seed(b.id))
+            continue
         period = None if b.period is None or b.period != b.period else int(b.period)
         add_building(
             mb,
@@ -213,9 +374,11 @@ def blocks(buildings: gpd.GeoDataFrame, gap: float = 0.6) -> list[dict]:
     return out
 
 
-def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0) -> MeshBuilder:
+def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
+         parts: gpd.GeoDataFrame | Assigned | None = None) -> MeshBuilder:  # fmt: skip
     mb = MeshBuilder()
-    for blk in blocks(buildings):
+    lm_mask = landmark_mask(buildings)
+    for blk in blocks(buildings[~lm_mask]):
         g = _local(blk["geometry"]).simplify(simplify, preserve_topology=True)
         for poly in getattr(g, "geoms", [g]):
             if poly.geom_type != "Polygon" or poly.area < 8.0:
@@ -227,4 +390,16 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0) -> MeshBuilder:
             w = wall_colour(period, blk["tissu"])
             r = roof_colour(blk["roof"], blk["roof_mat"])
             add_building(mb, poly, blk["height"], "flat", w, r, seed(blk["id"]))
+    # Landmarks keep their own silhouette: coarser outline, small parts dropped.
+    lm = buildings[lm_mask]
+    lm_parts = resolve_parts(buildings, parts)
+    claimed = claimed_union(lm_parts)
+    for b in lm.itertuples():
+        poly = _local(b.geometry).simplify(LOD1_LANDMARK_SIMPLIFY, preserve_topology=True)
+        if poly.is_empty or poly.geom_type != "Polygon" or poly.area < 8.0:
+            continue
+        focus = (poly.centroid.x, poly.centroid.y)
+        ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus,
+                            LOD1_LANDMARK_SIMPLIFY, LOD1_MIN_PART_AREA)  # fmt: skip
+        add_landmark(mb, poly, b, ps, claimed, 0.0, seed(b.id))
     return mb

@@ -111,6 +111,10 @@ def test_read_osm():
     assert len(layers["water"]) == 1 and layers["water"].geometry.iloc[0].area > 10_000
     assert len(layers["trees"]) == 1
     assert list(layers["pois"]["kind"]) == ["amenity=cafe"]
+    part = layers["parts"].iloc[0]
+    assert len(layers["parts"]) == 1 and part["osm_id"] == 103
+    assert (part["height"], part["min_height"], part["roof_height"]) == (73.0, 69.0, 4.5)
+    assert part["roof_shape"] == "pyramidal" and np.isnan(part["levels"])
 
 
 # --- GTFS ----------------------------------------------------------------------------------------
@@ -212,7 +216,27 @@ def test_normalize_buildings(tmp_path):
     assert list(b["height"]) == [20.5, 14.0]
     assert list(b["height_source"]) == ["apur", "bdtopo"]
     assert list(b["roof"]) == ["mansard", "flat"]
+    assert not b["church"].any()
     assert b.crs.to_epsg() == 2154
+
+
+def test_normalize_buildings_flags_churches(tmp_path):
+    feats = [
+        _feature(_square(651_000, 6_862_000), OBJECTID=1, **{**APUR_NULLS, "h_med": 12},
+                 c_perconst=1, c_forme_toit=2, c_toiture_mat="A", c_tissu="TR", b_igh="N"),
+        _feature(_square(651_100, 6_862_000), OBJECTID=2, **{**APUR_NULLS, "h_med": 9},
+                 c_perconst=1, c_forme_toit=2, c_toiture_mat="A", c_tissu="TR", b_igh="N"),
+    ]  # fmt: skip
+    apur = tmp_path / "apur.geojson"
+    apur.write_text(json.dumps({"type": "FeatureCollection", "features": feats}))
+    bd = tmp_path / "bd.geojson"
+    bd_feats = [
+        _feature(_square(650_995, 6_861_995, 20), hauteur=14.0, nature="Eglise"),
+        _feature(_square(651_095, 6_861_995, 20), hauteur=14.0, nature="Indifférenciée"),
+    ]  # fmt: skip
+    bd.write_text(json.dumps({"type": "FeatureCollection", "features": bd_feats}))
+    b = normalize.normalize_buildings(get_area("m1-slice"), [apur], [bd])
+    assert list(b["church"]) == [True, False]
 
 
 def test_normalize_ridership(tmp_path):
