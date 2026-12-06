@@ -80,7 +80,18 @@ LOD1_LANDMARK_SIMPLIFY = 1.0
 LOD1_MIN_PART_AREA = 25.0
 
 
+def opt(v):
+    """None for a missing value (None, NaN or pandas NA), else `v`."""
+    return None if v is None or bool(pd.isna(v)) else v
+
+
+def period_of(v) -> int | None:
+    v = opt(v)
+    return None if v is None else int(v)
+
+
 def wall_colour(period: int | None, tissu: str | None) -> np.ndarray:
+    period, tissu = period_of(period), opt(tissu)
     if tissu == "ER":
         return MONUMENT
     if period is None or period not in PERIOD_COLOURS:
@@ -89,7 +100,7 @@ def wall_colour(period: int | None, tissu: str | None) -> np.ndarray:
 
 
 def roof_colour(roof: str, mat: str | None) -> np.ndarray:
-    if roof == "flat" and mat == "V":
+    if roof == "flat" and opt(mat) == "V":
         return ROOF_COLOURS["green"]
     return ROOF_COLOURS[roof]
 
@@ -344,7 +355,7 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
             ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus)
             add_landmark(mb, poly, b, ps, claimed, base, seed(b.id), heroes.get(int(b.id)))
             continue
-        period = None if b.period is None or b.period != b.period else int(b.period)
+        period = period_of(b.period)
         add_building(
             mb,
             poly,
@@ -401,9 +412,7 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
                 continue
             # Drop small courtyards: invisible from far away, costly in triangles.
             poly = Polygon(poly.exterior, [r for r in poly.interiors if Polygon(r).area > 150])
-            period = blk["period"]
-            period = None if period is None or period != period else int(period)
-            w = wall_colour(period, blk["tissu"])
+            w = wall_colour(blk["period"], blk["tissu"])
             r = roof_colour(blk["roof"], blk["roof_mat"])
             add_building(mb, poly, blk["height"], "flat", w, r, seed(blk["id"]))
     # Landmarks keep their own silhouette: coarser outline, small parts dropped.
