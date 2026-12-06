@@ -9,7 +9,7 @@ import pytest
 
 from petit_paris import paths, publish
 from petit_paris.areas import get_area
-from petit_paris.bake import STAGES, BakeContext
+from petit_paris.bake import LAYER_STAGES, STAGES, BakeContext
 from petit_paris.bake.manifest import write_manifests
 from petit_paris.formats.manifest import (
     MODES,
@@ -86,7 +86,7 @@ def test_manifest_refuses_missing_files(tmp_path, monkeypatch):
     ctx = _bake(tmp_path, monkeypatch)
     (ctx.out / f"peds/{ctx.area.tile_ids[0]}.bin").unlink()
     with pytest.raises(SystemExit, match="missing"):
-        write_manifests(ctx, ["buildings", "ground", "supertiles", "movers", "velib"])
+        write_manifests(ctx, list(LAYER_STAGES["world"]))
     # A partial bake only warns.
     assert write_manifests(ctx, ["buildings"]) == []
 

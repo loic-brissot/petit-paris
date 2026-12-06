@@ -120,6 +120,7 @@ class _Collector(osmium.SimpleHandler):
         self.trees: list[dict] = []
         self.parts: list[dict] = []
         self.pois: list[dict] = []
+        self.named: list[dict] = []
 
     def node(self, n: osmium.osm.Node) -> None:
         t = n.tags
@@ -176,7 +177,8 @@ class _Collector(osmium.SimpleHandler):
             target = self.plazas
         kind = _poi_kind(t)
         is_part = t.get("building:part") not in (None, "no")
-        if target is None and not kind and not is_part:
+        is_named = _is_named_building(t)
+        if target is None and not kind and not is_part and not is_named:
             return
         try:
             g = self.wkb.create_multipolygon(a)
@@ -189,6 +191,9 @@ class _Collector(osmium.SimpleHandler):
             )
         if kind:
             self.pois.append({"osm_id": oid, "kind": kind, "name": t.get("name"), "geometry": g})
+        if is_named:
+            self.named.append({"osm_id": oid, "name": t.get("name"), "wikidata": t.get("wikidata"),
+                               "geometry": g})  # fmt: skip
         if is_part:
             row = {"osm_id": oid, "geometry": g}
             row.update({k.replace(":", "_"): t.get(k) for k in PART_TAGS})
@@ -201,6 +206,14 @@ def _number(v: str | None) -> float | None:
     """'69', '12,5', '3.3 m' → float; anything else (ranges, words) → None."""
     m = _NUM.fullmatch(v) if v else None
     return float(m.group(1).replace(",", ".")) if m else None
+
+
+NAMED_KEYS = ("building", "historic", "tourism", "amenity", "man_made")
+
+
+def _is_named_building(t: osmium.osm.TagList) -> bool:
+    """A named building or monument outline: names the landmarks in the search index."""
+    return bool(t.get("name")) and any(k in t for k in NAMED_KEYS) and "highway" not in t
 
 
 def _poi_kind(t: osmium.osm.TagList) -> str | None:
@@ -223,7 +236,7 @@ def _gdf(rows: list[dict], columns: list[str]) -> gpd.GeoDataFrame:
 
 def read_osm(path: Path) -> dict[str, gpd.GeoDataFrame]:
     """Parse an OSM file (PBF or XML) into layers roads, rail, water, green, plazas, trees, parts
-    (`building:part`), pois."""
+    (`building:part`), pois, named (named building and monument outlines)."""
     c = _Collector()
     c.apply_file(str(path), locations=True)
     area_cols = ["osm_id", "from_way", "name"]
@@ -244,6 +257,7 @@ def read_osm(path: Path) -> dict[str, gpd.GeoDataFrame]:
             ],
         ),
         "pois": _gdf(c.pois, ["osm_id", "kind", "name"]),
+        "named": _gdf(c.named, ["osm_id", "name", "wikidata"]),
     }
     num = [*PART_METRES.values(), *PART_COUNTS.values()]
     layers["parts"][num] = layers["parts"][num].astype(float)

@@ -40,7 +40,7 @@ polygon, both Bois included, vendored from IGN ADMIN EXPRESS in `src/petit_paris
 | `apur-emprise-batie` | Apur building footprints, heights, period, roofs (ArcGIS REST, area tiles, keyset-paged by `OBJECTID` so a rerun resumes from cached pages) | `buildings.parquet` |
 | `ign-admin-express` | IGN ADMIN EXPRESS commune 75056 (WFS): checks the vendored `paris` outline | (warning if it drifted) |
 | `ign-bdtopo` | IGN BD TOPO heights, used where Apur has none (WFS) | (into `buildings`) |
-| `osm` | Geofabrik Île-de-France PBF → `osmium extract -b` bake bbox | `osm_{roads,rail,water,green,plazas,trees,pois}.parquet` |
+| `osm` | Geofabrik Île-de-France PBF → `osmium extract -b` bake bbox | `osm_{roads,rail,water,green,plazas,trees,parts,pois,named}.parquet` |
 | `idfm-gtfs` | IDFM GTFS, metro + RER A–E trips with a stop in the bake bbox | `gtfs_*.parquet` |
 | `idfm-acces` | Station entrances | `entrances.parquet` |
 | `idfm-validations` | Daily validations + hourly profiles, latest quarter | `ridership_{daily,profile}.parquet` |
@@ -54,6 +54,7 @@ polygon, both Bois included, vendored from IGN ADMIN EXPRESS in `src/petit_paris
 | `buildings` | `tiles/{tile}/lod0.glb`, `lod1.glb` | Roofs by `c_forme_toit` (mansard, hip/gable, flat), walls by period, AO at wall bases, party walls hidden up to the neighbour's height. lod1 = blocks merged and simplified. Budgets checked per tile |
 | `ground` | `tiles/{tile}/ground.glb` | OSM paper, streets (width by class), parks, plazas; the Seine 4 m below street level with quay walls; bridge decks; up to 400 lollipop trees per tile (`natural=tree`, not in water or buildings) |
 | `supertiles` | `supertiles/{I}_{J}/lod2.glb` | LOD2 for 4 × 4 tiles: ordinary footprints merged into flat blocks, landmarks at LOD1 shape, flat paper + big parks, flat Seine. Budget ≤ 60 k triangles and ≤ 400 kB; over budget, re-baked at a coarser `LEVELS` step |
+| `search` | `search/index.json` | Stations (GTFS parents), Vélib' (GBFS names), landmarks (heroes, then `Édifice remarquable` footprints named by the OSM outline holding them), named OSM streets inside Paris (one point per street, `width` = its length) |
 | `transit` | `transit/routes.json`, `stations.json`, `shapes.bin`, `{serviceDay}/{HH}.bin` | Service days `--day − 1 … + 7`. Trips clipped to the bake-bbox stops ± 1; stops projected monotonically on the shapes; tunnels = within 15 m of an OSM `tunnel=yes` track (metro −12 m, RER −25 m, 80 m ramps). Logs the shape ↔ OSM median per line (warns ≥ 10 m) |
 | `movers` | `movers/{car,bike,walk}/{tile}.bin`, `movers/demand.json`, `peds/{tile}.bin` | OSM drive/bike/walk graphs (igraph). Car/bike route libraries from each tile, flows fitted to the road/bike counters (IPF-style), scaled to ~1 200 cars / 600 bikes on screen at peak. Pedestrians spawn at station entrances (ridership × hourly profile) and POIs |
 

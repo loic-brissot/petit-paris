@@ -20,6 +20,7 @@ from ..formats.manifest import (
     dump_world_manifest,
     supertile_of,
 )
+from ..formats.search import SEARCH_PATH
 from ..ingest.sources import LAYER_SOURCES
 from . import LAYER_STAGES, BakeContext
 from .ground import WATER_Z
@@ -92,6 +93,8 @@ def build_world_manifest(ctx: BakeContext) -> WorldManifest:
     }
     if supertiles:
         m["supertiles"] = supertiles  # type: ignore[typeddict-item]
+    if (out / SEARCH_PATH).exists():
+        m["search"] = SEARCH_PATH
     return m
 
 
