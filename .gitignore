@@ -34,3 +34,7 @@ tfplan*
 # Pipeline data (downloaded sources and baked outputs never go in git)
 pipeline/data/
 pipeline/out/
+*.hcl
+!*.hcl.example
+!.terraform.lock.hcl
+*_override.tf
