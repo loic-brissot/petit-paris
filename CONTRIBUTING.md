@@ -54,7 +54,8 @@ Never bypass hooks with `--no-verify`. If a hook is wrong, fix the hook in its o
 | `lambdas/` | Python live-feed functions (from M1) |
 | `infra/bootstrap/` | One-time AWS setup, applied by an admin: state bucket, GitHub OIDC, `petit-paris` role |
 | `infra/prod/` | Hosting and feeds, applied through the `petit-paris` role |
-| `docs/` | Scope, decisions, data notes |
+| `fixtures/` | Golden data-format fixtures read by both pytest and vitest (see [docs/formats.md](docs/formats.md)) |
+| `docs/` | Scope, decisions, data notes, [data formats](docs/formats.md) |
 
 ## Secrets
 

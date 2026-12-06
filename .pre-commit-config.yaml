@@ -46,7 +46,7 @@ repos:
         name: pipeline tests (pytest)
         entry: uv run --directory pipeline pytest -q
         language: system
-        files: ^pipeline/
+        files: ^(pipeline|fixtures)/
         pass_filenames: false
       - id: web-format
         name: web format (prettier)
@@ -70,5 +70,6 @@ repos:
         name: web tests (vitest)
         entry: pnpm -C web test
         language: system
-        files: ^web/
+        # fixtures/ is shared with pytest: a change there must pass both suites.
+        files: ^(web|fixtures)/
         pass_filenames: false

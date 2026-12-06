@@ -1,0 +1,214 @@
+"""Golden-fixture tests. vitest (web/src/data/formats/formats.test.ts) asserts the same values."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from petit_paris.formats import FormatError, glb, live, manifest, movers, transit
+from petit_paris.formats.fixtures import FIXTURES_DIR, build_fixtures
+
+EXPECTED = json.loads((FIXTURES_DIR / "expected.json").read_text())
+
+
+def fx(path: str) -> bytes:
+    return (FIXTURES_DIR / path).read_bytes()
+
+
+def test_committed_fixtures_match_generator() -> None:
+    generated = build_fixtures()
+    on_disk = {
+        p.relative_to(FIXTURES_DIR).as_posix()
+        for p in FIXTURES_DIR.rglob("*")
+        if p.is_file() and p.name != "README.md"
+    }
+    assert on_disk == set(generated), "stale or missing fixtures: regenerate them"
+    for path, data in generated.items():
+        assert fx(path) == data, f"{path} differs from the generator: regenerate fixtures"
+
+
+def _assert_fields(obj: object, expected: dict, mapping: dict[str, str]) -> None:
+    for key, value in expected.items():
+        if key == "byteLength":
+            continue
+        got = getattr(obj, mapping.get(key, key))
+        if isinstance(got, np.ndarray):
+            got = got.reshape(-1).tolist()
+        assert got == value, key
+
+
+TRIPS_MAP = {
+    "serviceDay": "service_day",
+    "tripKey": "trip_key",
+    "stopOffset": "stop_offset",
+    "stopDist": "stop_dist",
+}
+ROUTES_MAP = {
+    "tileI": "tile_i",
+    "tileJ": "tile_j",
+    "vertexOffset": "vertex_offset",
+    "speedFactor": "speed_factor",
+}
+
+
+@pytest.mark.parametrize("path", [p for p in EXPECTED if p.endswith((".bin", ".glb"))])
+def test_byte_length(path: str) -> None:
+    data = fx(path)
+    assert len(data) == EXPECTED[path]["byteLength"]
+    assert len(data) % 4 == 0
+
+
+def test_shapes() -> None:
+    s = transit.read_shapes(fx("transit/shapes.bin"))
+    _assert_fields(s, EXPECTED["transit/shapes.bin"], {"vertexOffset": "vertex_offset"})
+    xyz, dist = s.shape(0)
+    assert xyz.shape == (3, 3) and dist[0] == 0
+
+
+@pytest.mark.parametrize("path", ["transit/2026-12-08/08.bin", "transit/2026-12-08/25.bin"])
+def test_trips(path: str) -> None:
+    t = transit.read_trips(fx(path))
+    _assert_fields(t, EXPECTED[path], TRIPS_MAP)
+
+
+@pytest.mark.parametrize("mode", movers.MODES)
+def test_mover_routes(mode: str) -> None:
+    path = f"movers/{mode}/1301_13722.bin"
+    m = movers.read_mover_routes(fx(path))
+    _assert_fields(m, EXPECTED[path], ROUTES_MAP)
+    assert m.tile == "1301_13722"
+
+
+def test_peds() -> None:
+    p = movers.read_peds(fx("peds/1301_13722.bin"))
+    _assert_fields(p, EXPECTED["peds/1301_13722.bin"], ROUTES_MAP)
+    assert p.rate.shape == (2, 3, 24) and p.rate[1, 2, 10] == 2 * 3 * 10 * 0.5
+
+
+def test_readers_are_zero_copy() -> None:
+    data = bytearray(fx("transit/shapes.bin"))
+    s = transit.read_shapes(data)
+    data[16 + 12 + 4 + 0 : 16 + 12 + 4 + 4] = np.float32(42).tobytes()  # xyz[0]
+    assert s.xyz[0, 0] == 42
+
+
+def test_round_trip_empty_and_full() -> None:
+    for blob, reader, writer in [
+        (fx("transit/shapes.bin"), transit.read_shapes, transit.write_shapes),
+        (fx("transit/2026-12-08/08.bin"), transit.read_trips, transit.write_trips),
+        (fx("movers/walk/1301_13722.bin"), movers.read_mover_routes, movers.write_mover_routes),
+        (fx("movers/bike/1301_13722.bin"), movers.read_mover_routes, movers.write_mover_routes),
+        (fx("peds/1301_13722.bin"), movers.read_peds, movers.write_peds),
+    ]:
+        assert writer(reader(blob)) == blob
+    empty = transit.Trips.from_trips("2026-12-08", 3, [])
+    assert transit.read_trips(transit.write_trips(empty)).count == 0
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda b: b"XXXX" + b[4:], "magic"),
+        (lambda b: b[:4] + b"\x02\x00" + b[6:], "version"),
+        (lambda b: b[:6] + b"\x01\x00" + b[8:], "flags"),
+        (lambda b: b[:-4], "truncated|length"),
+        (lambda b: b + b"\x00\x00\x00\x00", "length"),
+    ],
+)
+def test_binary_rejects(mutate, message: str) -> None:
+    with pytest.raises(FormatError, match=message):
+        transit.read_trips(mutate(fx("transit/2026-12-08/08.bin")))
+
+
+def test_writer_validates() -> None:
+    bad = transit.Trips.from_trips(
+        "2026-12-08",
+        8,
+        [{"tripKey": 1, "route": 0, "shape": 0, "headsign": "x", "direction": 0,
+          "stops": [(0.0, 29000, 28990, None), (10.0, 29100, 29100, None)]}],
+    )  # fmt: skip
+    with pytest.raises(FormatError, match="out of order"):
+        transit.write_trips(bad)
+    inactive = transit.Trips.from_trips(
+        "2026-12-08",
+        9,
+        [{"tripKey": 1, "route": 0, "shape": 0, "headsign": "x", "direction": 0,
+          "stops": [(0.0, 29000, 29000, None), (10.0, 29100, 29100, None)]}],
+    )  # fmt: skip
+    with pytest.raises(FormatError, match="not active"):
+        transit.write_trips(inactive)
+
+
+def test_json_fixtures() -> None:
+    m = manifest.load_manifest(fx("manifest.json"))
+    assert manifest.trips_path(m, "2026-12-08", 8) == "transit/2026-12-08/08.bin"
+    assert manifest.mover_routes_path(m, "walk", "1301_13722") == "movers/walk/1301_13722.bin"
+    assert manifest.peds_path(m, "1301_13722") == "peds/1301_13722.bin"
+    assert m["tiles"]["1301_13722"]["bytes"] == (
+        EXPECTED["tiles/1301_13722/lod0.glb"]["byteLength"]
+        + EXPECTED["tiles/1301_13722/ground.glb"]["byteLength"]
+    )
+    assert manifest.load_current(fx("current.json"))["manifest"].endswith("/manifest.json")
+    routes = transit.load_routes(fx("transit/routes.json"))
+    assert [r["mode"] for r in routes] == ["metro", "rer"]
+    assert transit.load_stations(fx("transit/stations.json"))[0]["name"] == "Châtelet"
+    d = movers.load_demand(fx("movers/demand.json"))
+    assert d["rates"]["car"]["weekday"][0][8] == 20.0
+    assert d["hourPeriod"][8] == 1
+    st = live.load_velib_stations(fx("live/velib/stations.json"))
+    assert st["stations"][2][5] == 0
+    lt = live.load_velib_latest(fx("live/velib/latest.json"))
+    assert lt["s"] == [[12, 3, 25], [0, 1, 27], None]
+    h = live.load_velib_history(fx("live/velib/history/2026-12-08/13.json"))
+    assert h["e"][0] == [1796735100, 0, -1, 0]
+    assert live.velib_history_path(1796735100) == "live/velib/history/2026-12-08/13.json"
+    w = live.load_weather(fx("live/weather/latest.json"))
+    assert w["current"]["weather_code"] == 61
+
+
+def test_json_rejects() -> None:
+    with pytest.raises(FormatError, match="schema"):
+        manifest.load_manifest(fx("manifest.json").replace(b'"schema":1', b'"schema":2'))
+    with pytest.raises(FormatError, match=r"area\.tiles"):
+        manifest.load_manifest(fx("manifest.json").replace(b'"1301_13722":{', b'"1302_13722":{'))
+    with pytest.raises(FormatError, match="mode"):
+        transit.load_routes(fx("transit/routes.json").replace(b'"rer"', b'"tram"'))
+    with pytest.raises(FormatError, match="both deltas"):
+        live.dump_velib_history(0, [[1, 0, 0, 0]])
+    with pytest.raises(FormatError, match="3 items"):
+        live.dump_velib_latest(0, 0, [[1, 2]])
+
+
+@pytest.mark.parametrize("kind", ["lod0", "ground"])
+def test_glb(kind: str) -> None:
+    path = f"tiles/1301_13722/{kind}.glb"
+    gltf, binary = glb.read_glb(fx(path))
+    exp = EXPECTED[path]
+    groups = glb.validate_tile_gltf(gltf, kind, "1301_13722")
+    assert groups == list(exp["groups"])
+    for node in gltf["nodes"]:
+        prim = gltf["meshes"][node["mesh"]]["primitives"][0]
+        acc = gltf["accessors"]
+        g = exp["groups"][node["name"]]
+        assert acc[prim["attributes"]["POSITION"]]["count"] == g["vertices"]
+        assert acc[prim["indices"]]["count"] == 3 * g["triangles"]
+        t = np.array(node.get("translation", [0, 0, 0]))
+        s = np.array(node.get("scale", [1, 1, 1]))
+        pos = acc[prim["attributes"]["POSITION"]]
+        assert (np.array(pos["min"]) * s + t).tolist() == g["bboxMin"]
+        assert (np.array(pos["max"]) * s + t).tolist() == g["bboxMax"]
+    assert len(binary) == gltf["buffers"][0]["byteLength"]
+
+
+def test_glb_rejects_bad_group() -> None:
+    gltf, _ = glb.read_glb(fx("tiles/1301_13722/lod0.glb"))
+    gltf["nodes"][0]["name"] = "water"
+    with pytest.raises(FormatError, match="group"):
+        glb.validate_tile_gltf(gltf, "lod0", "1301_13722")
+
+
+def test_fixture_dir_is_repo_root() -> None:
+    assert Path(__file__).resolve().parents[2] / "fixtures" == FIXTURES_DIR

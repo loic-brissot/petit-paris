@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Petit Paris data pipeline: ingest open data, bake tiles and timelines"
 license = "MIT"
 requires-python = ">=3.13"
-dependencies = ["pyproj>=3.7"]
+dependencies = [
+    "numpy>=2.2",
+    "pyproj>=3.7",
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]
