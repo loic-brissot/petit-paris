@@ -1,0 +1,36 @@
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+*.tfvars
+!*.tfvars.example
+
+# Node / web
+node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+tfplan*
+
+# Pipeline data (downloaded sources and baked outputs never go in git)
+pipeline/data/
+pipeline/out/

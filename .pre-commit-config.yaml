@@ -1,0 +1,74 @@
+# Every check runs locally on commit. CI re-runs `pre-commit run --all-files` as a safety net.
+default_install_hook_types: [pre-commit]
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: no-commit-to-branch
+        args: [--branch, main]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-json
+        exclude: ^web/tsconfig.*\.json$
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+        files: ^(pipeline|lambdas)/
+      - id: ruff-format
+        files: ^(pipeline|lambdas)/
+
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.109.6
+    hooks:
+      - id: terraform_fmt
+        files: ^infra/
+      - id: terraform_validate
+        files: ^infra/
+        args: [--hook-config=--retry-once-with-cleanup=true]
+
+  - repo: local
+    hooks:
+      - id: pipeline-tests
+        name: pipeline tests (pytest)
+        entry: uv run --directory pipeline pytest -q
+        language: system
+        files: ^pipeline/
+        pass_filenames: false
+      - id: web-format
+        name: web format (prettier)
+        entry: pnpm -C web format:check
+        language: system
+        files: ^web/
+        pass_filenames: false
+      - id: web-lint
+        name: web lint (eslint)
+        entry: pnpm -C web lint
+        language: system
+        files: ^web/
+        pass_filenames: false
+      - id: web-typecheck
+        name: web typecheck (tsc)
+        entry: pnpm -C web typecheck
+        language: system
+        files: ^web/
+        pass_filenames: false
+      - id: web-tests
+        name: web tests (vitest)
+        entry: pnpm -C web test
+        language: system
+        files: ^web/
+        pass_filenames: false
