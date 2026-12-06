@@ -227,10 +227,10 @@ function buildingsFor(block: Block, lod: 0 | 1, b: Builder) {
   if (lod === 1) {
     const h = 17 + r() * 8;
     const q = block.q;
-    walls(b, q, 0, h, ERA.y1851_1914, 128, 0.8);
+    walls(b, q, 0, h, ERA[pickEra(r)], 128, 0.8);
     b.face(
       q.map(([x, y]) => [x, y, h]),
-      "#a7b2be",
+      r() < 0.6 ? "#b9c0c7" : ROOF.gable,
       128,
     );
     return;

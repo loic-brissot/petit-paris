@@ -1,9 +1,7 @@
 // Petit Paris client entry point: wires the clock, data, renderer and UI together.
 
-import { MeshLambertMaterial, type Material } from "three";
 import { config } from "./config";
 import { SimClock } from "./core/clock";
-import type { TileGroup } from "./data/formats";
 import { loadBuild } from "./data/source";
 import { TileStreamer } from "./data/tiles";
 import { pickLang, t } from "./i18n";
@@ -15,6 +13,7 @@ import {
   TIERS,
   type Tier,
 } from "./render/quality";
+import { tileMaterial } from "./render/materials";
 import { World } from "./render/world";
 import { PerfOverlay } from "./ui/perf";
 
@@ -36,20 +35,9 @@ const choice = config.quality ?? storedChoice();
 const auto = choice === "auto" || !TIERS.includes(choice as Tier);
 world.setTier(auto ? guessTier(gpu) : (choice as Tier));
 
-const materials = new Map<TileGroup, Material>();
-function materialFor(group: TileGroup): Material {
-  let m = materials.get(group);
-  if (!m) {
-    m = new MeshLambertMaterial({ vertexColors: true });
-    m.name = group;
-    materials.set(group, m);
-  }
-  return m;
-}
-
 async function boot(): Promise<void> {
   const build = await loadBuild(config.data);
-  const tiles = new TileStreamer(build, materialFor);
+  const tiles = new TileStreamer(build, tileMaterial);
   tiles.lodNear = world.settings.lodNear;
   world.scene.add(tiles.group);
   const area = tiles.areaBox();

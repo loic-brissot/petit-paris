@@ -2,6 +2,7 @@
 
 import {
   Color,
+  Vector3,
   DirectionalLight,
   Fog,
   HemisphereLight,
@@ -14,6 +15,8 @@ import {
   WebGLRenderer,
 } from "three";
 import { CameraRig } from "./camera";
+import { shared } from "./materials";
+import { PostFX } from "./postfx";
 import { GROUND, SKY } from "./palette";
 import { SETTINGS, type Tier, type TierSettings } from "./quality";
 
@@ -21,8 +24,8 @@ export class World {
   readonly renderer: WebGLRenderer;
   readonly scene = new Scene();
   readonly rig: CameraRig;
-  readonly hemi = new HemisphereLight("#fff6e8", "#b8a99a", 1.5);
-  readonly sun = new DirectionalLight("#ffe6c4", 2.2);
+  readonly hemi = new HemisphereLight("#fff4e2", "#b9b3c4", 1.6);
+  readonly sun = new DirectionalLight("#ffe4bd", 2.1);
   readonly underlay: Mesh;
   tier: Tier = "medium";
   settings: TierSettings = SETTINGS.medium;
@@ -30,6 +33,10 @@ export class World {
   readonly onFrame = new Set<(dt: number, now: number) => void>();
   /** Replaces the default `renderer.render` (post-FX). */
   renderFn: (() => void) | null = null;
+  postfx: PostFX | null = null;
+  /** Sun direction (towards the sun), unit; C7 drives it from the real sun. */
+  readonly sunDir = new Vector3(-0.45, 0.75, 0.35).normalize();
+  private tmp = new Vector3();
   private onResize = new Set<(w: number, h: number) => void>();
 
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -73,6 +80,15 @@ export class World {
       );
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
+    this.sun.shadow.bias = -0.0008;
+    this.sun.shadow.normalBias = 0.6;
+    if (this.settings.postfx) {
+      this.postfx ??= new PostFX(this.renderer, this.settings.msaa);
+      this.postfx.setSamples(this.settings.msaa);
+    } else {
+      this.postfx?.dispose();
+      this.postfx = null;
+    }
     this.resize();
   }
 
@@ -101,10 +117,39 @@ export class World {
       const d = this.rig.distance();
       fog.near = d * 1.6;
       fog.far = d * 4.5;
+      shared.uTime.value = now / 1000;
+      this.placeSun();
       for (const fn of this.onFrame) fn(dt, now);
       this.renderer.info.reset();
       if (this.renderFn) this.renderFn();
+      else if (this.postfx)
+        this.postfx.render(this.scene, this.rig.camera, fog, this.focusY());
       else this.renderer.render(this.scene, this.rig.camera);
     });
+  }
+
+  /** Keep the sun (and its shadow frustum) centred on the view target. */
+  private placeSun(): void {
+    const t = this.rig.target;
+    const r = Math.max(400, this.rig.width * 0.8);
+    this.sun.target.position.copy(t);
+    this.sun.position.copy(t).addScaledVector(this.sunDir, 2500);
+    this.sun.target.updateMatrixWorld();
+    if (this.sun.castShadow) {
+      const c = this.sun.shadow.camera;
+      c.left = -r;
+      c.right = r;
+      c.top = r;
+      c.bottom = -r;
+      c.near = 100;
+      c.far = 5000;
+      c.updateProjectionMatrix();
+    }
+  }
+
+  /** Screen-space y (0 bottom, 1 top) of the view target, for the tilt-shift focus band. */
+  private focusY(): number {
+    this.tmp.copy(this.rig.target).project(this.rig.camera);
+    return Math.min(0.8, Math.max(0.2, this.tmp.y * 0.5 + 0.5));
   }
 }
