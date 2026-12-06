@@ -8,6 +8,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import osmium
 import polars as pl
 import pytest
 
@@ -102,53 +103,57 @@ def _ll(wx: float, wy: float) -> tuple[float, float]:
     return l93_to_wgs84(wx + CITY_ORIGIN[0], wy + CITY_ORIGIN[1])
 
 
+# (route_id, short, route_type, y, stop xs, start seconds of each trip)
+LINES = (
+    # Metro running east along y = 0 from x = −2900 (outside the bake bbox) to x = 1600, stations
+    # every 500 m, two trips, the second past midnight.
+    ("R1", "1", 1, 0.0, np.arange(-2900, 1601, 500.0), (8 * 3600 + 55 * 60, 24 * 3600 + 58 * 60)),
+    # A tram inside the area's tiles (world x −1500…1500), sharing no station with the metro.
+    ("RT9", "T9", 0, 300.0, np.arange(-1000, 1001, 400.0), (9 * 3600,)),
+    # A tram in the bake bbox (x ≤ 2500) but with no stop in the area's tiles: dropped.
+    ("RT4", "T4", 0, -800.0, np.arange(1700, 2400, 300.0), (9 * 3600,)),
+)
+
+
 def _mini_work(work: Path) -> None:
-    """A metro line running east along y = 0 from x = −2900 (outside the bake bbox) to x = 1600,
-    stations every 500 m, two trips, the second past midnight."""
-    xs = np.arange(-2900, 1601, 500.0)
-    stops, parents = [], []
-    for k, x in enumerate(xs):
-        lon, lat = _ll(x, 2.0)
-        px, py = wgs84_to_l93(lon, lat)
-        stops.append((f"Q{k}", f"Stop {k}", lon, lat, "0", f"P{k}", px, py))
-        parents.append((f"P{k}", f"Stop {k}", lon, lat, "1", None, px, py))
-    cols = [
-        "stop_id",
-        "stop_name",
-        "stop_lon",
-        "stop_lat",
-        "location_type",
-        "parent_station",
-        "x",
-        "y",
-    ]
+    stops, parents, shp, routes, trips, st = [], [], [], [], [], []
+    for rid, short, rtype, y, xs, starts in LINES:
+        for k, x in enumerate(xs):
+            lon, lat = _ll(x, y + 2.0)
+            px, py = wgs84_to_l93(lon, lat)
+            stops.append((f"{rid}Q{k}", f"{short} stop {k}", lon, lat, "0", f"{rid}P{k}", px, py))
+            parents.append((f"{rid}P{k}", f"{short} stop {k}", lon, lat, "1", None, px, py))
+        for k, x in enumerate(np.arange(xs[0] - 300, xs[-1] + 101, 100.0)):
+            lon, lat = _ll(x, y)
+            px, py = wgs84_to_l93(lon, lat)
+            shp.append((f"SH{rid}", lat, lon, k, px, py))
+        routes.append((rid, short, f"Ligne {short}", rtype, "FFBE00", "000000"))
+        for n, start in enumerate(starts):
+            tid = f"{rid}t{n + 1}"
+            trips.append((rid, "W", tid, "East", "0", f"SH{rid}"))
+            for k in range(len(xs)):
+                t = start + 60 * k
+                hms = f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}"
+                hms2 = f"{t // 3600:02d}:{t // 60 % 60:02d}:20"
+                st.append((tid, hms, hms2, f"{rid}Q{k}", k, "0", "0"))
+    cols = ["stop_id", "stop_name", "stop_lon", "stop_lat", "location_type", "parent_station",
+            "x", "y"]  # fmt: skip
     pl.DataFrame(stops + parents, schema=cols, orient="row").write_parquet(
         work / "gtfs_stops.parquet"
     )
-    shp = []
-    for k, x in enumerate(np.arange(-3200, 1701, 100.0)):
-        lon, lat = _ll(x, 0.0)
-        px, py = wgs84_to_l93(lon, lat)
-        shp.append(("SH", lat, lon, k, px, py))
     pl.DataFrame(
         shp, schema=["shape_id", "shape_pt_lat", "shape_pt_lon", "shape_pt_sequence", "x", "y"],
         orient="row",
     ).write_parquet(work / "gtfs_shapes.parquet")  # fmt: skip
     pl.DataFrame(
-        {"route_id": ["R1"], "route_short_name": ["1"], "route_long_name": ["Ligne 1"],
-         "route_type": [1], "route_color": ["FFBE00"], "route_text_color": ["000000"]}
+        routes, schema=[("route_id", pl.Utf8), ("route_short_name", pl.Utf8),
+                        ("route_long_name", pl.Utf8), ("route_type", pl.Int32),
+                        ("route_color", pl.Utf8), ("route_text_color", pl.Utf8)], orient="row",
     ).write_parquet(work / "gtfs_routes.parquet")  # fmt: skip
     pl.DataFrame(
-        {"route_id": ["R1", "R1"], "service_id": ["W", "W"], "trip_id": ["t1", "t2"],
-         "trip_headsign": ["East", "East"], "direction_id": ["0", "0"], "shape_id": ["SH", "SH"]}
+        trips, schema=["route_id", "service_id", "trip_id", "trip_headsign", "direction_id",
+                       "shape_id"], orient="row",
     ).write_parquet(work / "gtfs_trips.parquet")  # fmt: skip
-    st = []
-    for trip, start in (("t1", 8 * 3600 + 55 * 60), ("t2", 24 * 3600 + 58 * 60)):
-        for k in range(len(xs)):
-            t = start + 60 * k
-            hms = f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}"
-            hms2 = f"{t // 3600:02d}:{t // 60 % 60:02d}:20"
-            st.append((trip, hms, hms2, f"Q{k}", k, "0", "0"))
     pl.DataFrame(
         st, schema=["trip_id", "arrival_time", "departure_time", "stop_id", "stop_sequence",
                     "pickup_type", "drop_off_type"], orient="row",
@@ -161,6 +166,7 @@ def _mini_work(work: Path) -> None:
     pl.DataFrame({"service_id": [], "date": [], "exception_type": []}, schema=[
         ("service_id", pl.Utf8), ("date", pl.Utf8), ("exception_type", pl.Utf8)]
     ).write_parquet(work / "gtfs_calendar_dates.parquet")  # fmt: skip
+    # A metro tunnel under the whole metro line, crossing the tram (which must stay on the surface).
     tunnel = gpd.GeoDataFrame(
         {"osm_id": [1], "railway": ["subway"], "tunnel": ["yes"], "layer": ["-1"], "name": [None],
          "service": [None], "usage": [None]},
@@ -169,6 +175,23 @@ def _mini_work(work: Path) -> None:
         crs="EPSG:2154",
     )  # fmt: skip
     tunnel.to_parquet(work / "osm_rail.parquet")
+    _osm_tram(work / "osm.pbf")
+
+
+def _osm_tram(path: Path) -> None:
+    """An OSM PBF with the T9 track, half tagged as grass, and a street."""
+    refs = list(range(1, 14))
+    half = len(refs) // 2
+    w = osmium.SimpleWriter(str(path), overwrite=True)
+    for n, x in zip(refs, np.arange(-1300, 1101, 200.0), strict=True):
+        w.add_node(osmium.osm.mutable.Node(id=n, version=1, location=_ll(x, 300.0)))
+    for i, ns, tags in (
+        (1, refs[: half + 1], {"railway": "tram", "embedded": "grass"}),
+        (2, refs[half:], {"railway": "tram"}),
+        (3, refs[:2], {"highway": "residential"}),
+    ):
+        w.add_way(osmium.osm.mutable.Way(id=i, version=1, nodes=ns, tags=tags))
+    w.close()
 
 
 def test_bake_transit_end_to_end(tmp_path, monkeypatch):
@@ -180,18 +203,34 @@ def test_bake_transit_end_to_end(tmp_path, monkeypatch):
     res = tr.bake_transit(ctx, [date(2026, 12, 8)])
     assert res.trip_hours == {"2026-12-08": [8, 9, 24, 25]}
     routes = fmt.load_routes((ctx.out / "transit/routes.json").read_bytes())
-    assert routes[0]["mode"] == "metro" and routes[0]["color"] == "#ffbe00"
+    # T4 has no stop inside the area's tiles; metro first, then tram.
+    assert [(r["short"], r["mode"]) for r in routes] == [("1", "metro"), ("T9", "tram")]
+    assert routes[0]["color"] == "#ffbe00"
     stations = fmt.load_stations((ctx.out / "transit/stations.json").read_bytes())
-    # Stops at x = −2400 … 1600 lie in the bbox: 9 stations.
-    assert [s["id"] for s in stations] == [f"P{k}" for k in range(1, 10)]
+    # Metro stops at x = −2400 … 1600 lie in the bbox: 9 stations; and the 6 tram stations.
+    metro = [s for s in stations if s["id"].startswith("R1P")]
+    assert [s["id"] for s in metro] == [f"R1P{k}" for k in range(1, 10)]
+    assert all(s["modes"] == ["metro"] for s in metro)
+    tram = [s for s in stations if s["id"].startswith("RT9P")]
+    assert len(tram) == 6 and all(s["modes"] == ["tram"] for s in tram)
     shapes = fmt.read_shapes((ctx.out / "transit/shapes.bin").read_bytes())
+    # The tram crosses the metro tunnel's extent yet stays on the surface.
+    assert shapes.count == 2 and shapes.route[1] == 1
+    assert (shapes.shape(1)[0][:, 2] == 0).all()
+    # Every line passes the alignment check (T9 against its OSM tram track) and the timetable test.
+    assert set(res.alignment) == {"1", "T9"}
+    assert res.alignment["T9"] < tr.ALIGN_MAX_MEDIAN
+    assert res.trips == {"1": 2, "T9": 1}
+    assert max(res.timetable.values()) < 1.0
     xyz, dist = shapes.shape(0)
     # Cut from one stop before the bbox (x = −2900) to the last stop (x = 1600).
     assert xyz[0, 0] == pytest.approx(-2900, abs=1) and xyz[-1, 0] == pytest.approx(1600, abs=1)
     assert xyz[:, 2].min() == tr.DEPTH["metro"] and xyz[0, 2] == 0
     t8 = fmt.read_trips((ctx.out / "transit/2026-12-08/08.bin").read_bytes())
     t9 = fmt.read_trips((ctx.out / "transit/2026-12-08/09.bin").read_bytes())
-    assert t8.count == t9.count == 1 and t8.trip_key[0] == t9.trip_key[0]
+    # 09.bin also holds the tram trip.
+    assert t8.count == 1 and t9.count == 2 and t8.trip_key[0] == t9.trip_key[0]
+    assert t9.route.tolist() == [0, 1] and t9.shape.tolist() == [0, 1]
     t25 = fmt.read_trips((ctx.out / "transit/2026-12-08/25.bin").read_bytes())
     # Spot check against the stop times: at 24:58 + k min the train is at x = −2900 + 500 k.
     n = t25.stop_offset[1]
@@ -201,5 +240,39 @@ def test_bake_transit_end_to_end(tmp_path, monkeypatch):
         assert t25.dep[k] == t25.arr[k] + 20
         x = np.interp(t25.stop_dist[k], dist, xyz[:, 0])
         assert x == pytest.approx(-2900 + 500 * k, abs=3)
-    assert t25.station[0] == 0xFFFF and t25.station[1] == 0
+    assert t25.station[0] == 0xFFFF and stations[t25.station[1]]["id"] == "R1P1"
     assert t25.headsigns == ["East"] and t25.direction[0] == 0
+
+
+def test_read_tram_ways_keeps_bed_tags(tmp_path):
+    _osm_tram(tmp_path / "osm.pbf")
+    ways = tr.read_tram_ways(tmp_path / "osm.pbf")
+    assert len(ways) == 2 and ways.crs.to_epsg() == 2154
+    assert sorted(ways["embedded"].fillna("-")) == ["-", "grass"]
+    assert tr.read_tram_ways(tmp_path / "missing.pbf").empty
+
+
+def test_in_tiles():
+    xy = np.array([[650_499.0, 6_861_000.0], [650_500.0, 6_861_499.9]])
+    assert tr.in_tiles(xy, {(1301, 13722)}).tolist() == [False, True]
+
+
+def test_timetable_error_flags_a_misplaced_stop_and_a_shifted_time():
+    """The M1 timetable test: a train 10 m/s fast, stops every 500 m. A platform 20 m beside the
+    track is fine; a stop placed 200 m down the line is 20 s off; a time moved by 15 s is 15 s
+    off."""
+    stop = np.array([[0.0, 20.0], [500.0, 20.0], [1000.0, 20.0]])
+    dist = np.array([0.0, 500.0, 1000.0])
+    arr = np.array([0, 70, 140])
+    dep = arr + 20
+    pos = np.column_stack([dist, np.zeros(3)])
+    lat = np.full(3, 20.0)
+    ok = tr.timetable_error(stop, pos, lat, dist, arr, dep, arr, dep)
+    assert ok.max() < 1e-6
+    moved = pos.copy()
+    moved[1, 0] += 200
+    assert tr.timetable_error(stop, moved, lat, dist, arr, dep, arr, dep)[1] == pytest.approx(
+        20, abs=0.5
+    )
+    late = tr.timetable_error(stop, pos, lat, dist, arr, dep, arr - np.array([0, 15, 0]), dep)
+    assert late.max() == 15 and late.max() > tr.TIMETABLE_MAX_S

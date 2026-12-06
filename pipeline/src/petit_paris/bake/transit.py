@@ -1,11 +1,17 @@
-"""GTFS (metro + RER subset) → `transit/routes.json`, `stations.json`, `shapes.bin` and
+"""GTFS (metro, RER A–E, tram) → `transit/routes.json`, `stations.json`, `shapes.bin` and
 `transit/{serviceDay}/{HH}.bin` (docs/formats.md §4).
 
+- Lines are chosen from the data: every metro and RER route the ingest kept, and every tram route
+  (`route_type` 0) with a stop inside one of the area's tiles.
 - Trips are clipped to the stops inside the bake bbox plus one stop on each side, so trains enter
   and leave the scene between real stations. Shapes are cut to the span their trips use.
 - Stops are placed on the shape by monotonic projection (GTFS has no shape_dist_traveled here).
 - Depth: a shape vertex is underground when within `TUNNEL_SNAP` of an OSM `tunnel=yes` rail way;
-  depth is per mode with `RAMP` metre ramps inside the tunnel at each portal.
+  depth is per mode with `RAMP` metre ramps inside the tunnel at each portal. Trams stay on the
+  surface.
+- Checks, per line: GTFS shape ↔ OSM track alignment (OSM `railway=tram` ways for trams), and the
+  M1 timetable test (M1-PLAN §11): at every stop time the train is at its stop within
+  `TIMETABLE_MAX_S`.
 """
 
 from __future__ import annotations
@@ -13,26 +19,32 @@ from __future__ import annotations
 import itertools
 import logging
 import re
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import osmium
 import polars as pl
 import shapely
 
 from ..formats import transit as fmt
-from ..geo import CITY_ORIGIN
+from ..geo import CITY_ORIGIN, TILE_SIZE
 from . import BakeContext
 
 log = logging.getLogger(__name__)
 
-DEPTH = {"metro": -12.0, "rer": -25.0}
+MODE_OF_TYPE = {1: "metro", 2: "rer", 0: "tram"}
+DEPTH = {"metro": -12.0, "rer": -25.0, "tram": 0.0}
 RAMP = 80.0
 TUNNEL_SNAP = 15.0
 MAX_SEGMENT = 20.0  # densify shapes so ramps and depth changes are smooth
 ALIGN_MAX_MEDIAN = 10.0  # m, GTFS shape ↔ OSM track (per route)
+TIMETABLE_MAX_S = 10.0  # s, M1-PLAN §11: positions match the timetable within 10 s
+TRAM_TAGS = ("railway", "service", "embedded", "railway:track_ballast", "surface", "name")
 
 
 # --- calendar ------------------------------------------------------------------------------------
@@ -174,6 +186,74 @@ def alignment(xy_l93: np.ndarray, rail: gpd.GeoSeries) -> np.ndarray:
     return dist
 
 
+def read_tram_ways(pbf: Path) -> gpd.GeoDataFrame:
+    """OSM `railway=tram` ways of the area's OSM clip (Lambert-93), with the track-bed tags. Two
+    pyosmium passes (the ways, then only their nodes), so no node-location index is built."""
+    cols = ["osm_id", *(k.replace(":", "_") for k in TRAM_TAGS)]
+    if not pbf.exists():
+        return gpd.GeoDataFrame({c: [] for c in cols}, geometry=[], crs="EPSG:2154")
+    ways: list[tuple[dict, list[int]]] = []
+    fp = osmium.FileProcessor(str(pbf), osmium.osm.WAY).with_filter(
+        osmium.filter.TagFilter(("railway", "tram"))
+    )
+    for w in fp:
+        refs = [n.ref for n in w.nodes]
+        if len(refs) >= 2:
+            row = {"osm_id": w.id}
+            row.update({k.replace(":", "_"): w.tags.get(k) for k in TRAM_TAGS})
+            ways.append((row, refs))
+    need = {n for _, refs in ways for n in refs}
+    loc: dict[int, tuple[float, float]] = {}
+    if need:
+        fp = osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(
+            osmium.filter.IdFilter(need)
+        )
+        loc = {n.id: (n.location.lon, n.location.lat) for n in fp}
+    rows, geoms = [], []
+    for row, refs in ways:
+        pts = [loc[n] for n in refs if n in loc]
+        if len(pts) >= 2:
+            rows.append(row)
+            geoms.append(shapely.LineString(pts))
+    df = gpd.GeoDataFrame(rows, columns=cols, geometry=geoms, crs="EPSG:4326")
+    return df.to_crs("EPSG:2154")
+
+
+def in_tiles(xy: np.ndarray, tiles: set[tuple[int, int]]) -> np.ndarray:
+    """Points (Lambert-93) inside one of the tiles (i, j)."""
+    ij = np.floor(np.asarray(xy, float) / TILE_SIZE).astype(np.int64)
+    return np.array([(int(i), int(j)) in tiles for i, j in ij], bool)
+
+
+def timetable_error(
+    stop_xy: np.ndarray,
+    pos_xy: np.ndarray,
+    lateral: np.ndarray,
+    dist: np.ndarray,
+    arr: np.ndarray,
+    dep: np.ndarray,
+    gtfs_arr: np.ndarray,
+    gtfs_dep: np.ndarray,
+) -> np.ndarray:
+    """M1 timetable test for one trip, in seconds per stop time: how far the train, played back
+    from the baked trip, is from where GTFS says it is. Two parts, the larger wins:
+
+    - time: baked `arr`/`dep` vs the GTFS stop times (sanitizing may move them);
+    - space: the train's position at `stopDist` vs the stop (`stop_xy`) along the line (the
+      platform's `lateral` offset from the shape is not a timing error), divided by the speed on the
+      slower adjacent leg, i.e. how long the train takes to cover the gap.
+    """
+    t_err = np.maximum(np.abs(arr - gtfs_arr), np.abs(dep - gtfs_dep)).astype(float)
+    gap2 = ((pos_xy - stop_xy) ** 2).sum(1) - lateral**2
+    gap = np.sqrt(np.maximum(gap2, 0))
+    leg = np.diff(dist) / np.maximum(arr[1:] - dep[:-1], 1)
+    v = np.full(len(dist), np.inf)
+    v[:-1] = np.minimum(v[:-1], leg)
+    v[1:] = np.minimum(v[1:], leg)
+    v = np.where(np.isfinite(v) & (v > 0.5), v, 0.5)  # a stopped leg: count gaps at walking pace
+    return np.maximum(t_err, gap / v)
+
+
 # --- bake ----------------------------------------------------------------------------------------
 
 
@@ -187,9 +267,13 @@ class TransitResult:
     trip_hours: dict[str, list[int]]
     alignment: dict[str, float]  # route short name → median shape ↔ OSM distance (m)
     stop_snap_p99: float  # m, platform → its projection on the shape
+    timetable: dict[str, float]  # route short name → worst M1 timetable error (s), every day
+    trips: dict[str, int]  # route short name → trips baked, summed over the days
+    seconds: float = 0.0
 
 
 def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
+    t_start = time.monotonic()
     w = ctx.work
     routes_df = pl.read_parquet(w / "gtfs_routes.parquet")
     trips = pl.read_parquet(w / "gtfs_trips.parquet")
@@ -203,6 +287,8 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
     cal_dates = pl.read_parquet(w / "gtfs_calendar_dates.parquet")
     rail = gpd.read_parquet(w / "osm_rail.parquet")
     tunnels = rail[rail["tunnel"].isin(["yes", "building_passage"])].geometry
+    tram_ways = read_tram_ways(w / "osm.pbf")
+    track = {"metro": rail.geometry, "rer": rail.geometry, "tram": tram_ways.geometry}
 
     x0, y0, x1, y1 = ctx.area.bake_bbox_l93
     stop_xy = {r["stop_id"]: (r["x"], r["y"]) for r in stops.iter_rows(named=True)}
@@ -218,18 +304,40 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
     trips = trips.filter(pl.col("trip_id").is_in(running))
     st = st.filter(pl.col("trip_id").is_in(running)).sort("trip_id", "stop_sequence")
 
-    # Routes: metro by number, then RER A–E.
+    # Trams: only the lines with a stop inside the area (the bbox margin would pull in suburbs).
+    tiles = {(t.i, t.j) for t in ctx.area.tiles}
+    sids = list(stop_xy)
+    mask = in_tiles(np.array([stop_xy[s] for s in sids]).reshape(-1, 2), tiles)
+    in_area = {s for s, m in zip(sids, mask, strict=True) if m}
+    tram_ids = set(routes_df.filter(pl.col("route_type") == 0)["route_id"])
+    tram_trips = trips.filter(pl.col("route_id").is_in(tram_ids))
+    tram_in = set(
+        st.join(tram_trips.select("trip_id", "route_id"), on="trip_id").filter(
+            pl.col("stop_id").is_in(in_area)
+        )["route_id"]
+    )
+    dropped = tram_ids - tram_in
+    if dropped:
+        keep_trips = trips.filter(~pl.col("route_id").is_in(dropped))
+        st = st.join(keep_trips.select("trip_id"), on="trip_id", how="semi")
+        trips = keep_trips
+        by_day = {d: ids & set(trips["trip_id"]) for d, ids in by_day.items()}
+
+    # Routes: metro by number, then RER A–E, then tram.
     routes_df = routes_df.filter(pl.col("route_id").is_in(set(trips["route_id"])))
     rows = sorted(
         routes_df.iter_rows(named=True),
-        key=lambda r: (r["route_type"] != 1, _natural(r["route_short_name"] or "")),
+        key=lambda r: (
+            fmt.TRANSIT_MODES.index(MODE_OF_TYPE[r["route_type"]]),
+            _natural(r["route_short_name"] or ""),
+        ),
     )
     routes: list[fmt.Route] = [
         {
             "id": r["route_id"],
             "short": r["route_short_name"] or "",
             "long": r["route_long_name"] or "",
-            "mode": "metro" if r["route_type"] == 1 else "rer",
+            "mode": MODE_OF_TYPE[r["route_type"]],
             "color": f"#{(r['route_color'] or '888888').lower()}",
             "textColor": f"#{(r['route_text_color'] or 'ffffff').lower()}",
         }
@@ -292,19 +400,20 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
         cut, orig = densify(cut)
         r = shape_route[s]
         covered = (cut[:, 0] >= x0) & (cut[:, 0] <= x1) & (cut[:, 1] >= y0) & (cut[:, 1] <= y1)
-        tun = tunnel_mask(cut, tunnels, covered)
+        mode = route_mode[r]
+        tun = tunnel_mask(cut, tunnels, covered) if mode != "tram" else np.zeros(len(cut), bool)
         d2 = cumlen(cut)
-        z = depth_profile(d2, tun, DEPTH[route_mode[r]])
-        keep = sparsify(z, orig, DEPTH[route_mode[r]])
+        z = depth_profile(d2, tun, DEPTH[mode])
+        keep = sparsify(z, orig, DEPTH[mode])
         cut, z, covered, d2 = cut[keep], z[keep], covered[keep], d2[keep]
         local = np.column_stack([cut[:, 0] - CITY_ORIGIN[0], cut[:, 1] - CITY_ORIGIN[1], z])
         xyz_list.append(local)
         routes_of_shape.append(route_index[r])
         shape_offset[s] = lo
         shape_3d[s] = (d2, cumlen(local))
-        if len(rail) and covered.any():
+        if len(track[mode]) and covered.any():
             align_by_route[routes[route_index[r]]["short"]].extend(
-                alignment(cut[covered], rail.geometry)
+                alignment(cut[covered], track[mode])
             )
     shapes = fmt.Shapes.from_lists(shape_ids, routes_of_shape, xyz_list)
 
@@ -328,6 +437,8 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
         }
         for p in station_ids
     ]
+    for s in stations:
+        s["modes"] = fmt.station_modes(routes, s)
 
     ctx.write("transit/routes.json", fmt.dump_routes(routes))
     ctx.write("transit/stations.json", fmt.dump_stations(stations))
@@ -335,6 +446,11 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
 
     # Hour files per service day.
     trip_hours: dict[str, list[int]] = {}
+    tt_err: dict[str, float] = defaultdict(float)
+    tt_at: dict[str, str] = {}
+    trip_count: dict[str, int] = defaultdict(int)
+    # Train position at each stopDist (Lambert-93) and each stop's distance from the shape.
+    pattern_xy: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
     for day_str, ids in by_day.items():
         day_trips = sorted(
             t for t in ids if t in clipped and trip_rows[t]["shape_id"] in shape_index
@@ -347,10 +463,37 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
             d_cut = pattern_dist[(shp, tuple(c["stops"]))] - shape_offset[shp]
             dist = np.interp(np.clip(d_cut, 0, d2[-1]), d2, d3)
             dist = np.maximum.accumulate(dist)
+            pkey = (shp, tuple(c["stops"]))
+            if pkey not in pattern_xy:
+                xyz = xyz_list[shape_index[shp]]
+                pos = np.column_stack(
+                    [
+                        np.interp(dist, d3, xyz[:, 0]) + CITY_ORIGIN[0],
+                        np.interp(dist, d3, xyz[:, 1]) + CITY_ORIGIN[1],
+                    ]
+                )
+                line = shapely.LineString(xyz[:, :2] + np.asarray(CITY_ORIGIN))
+                pts = shapely.points(np.array([stop_xy[s] for s in c["stops"]]))
+                pattern_xy[pkey] = (pos, shapely.distance(line, pts))
             # Sanitize: arrivals non-decreasing, arr ≤ dep ≤ next arr (formats.md §4.4).
             arr = np.maximum.accumulate(np.asarray(c["arr"], np.int64))
             nxt = np.append(arr[1:], np.iinfo(np.int64).max)
             dep = np.minimum(np.maximum(np.asarray(c["dep"], np.int64), arr), nxt)
+            short = routes[route_index[row["route_id"]]]["short"]
+            err = timetable_error(
+                np.array([stop_xy[s] for s in c["stops"]]),
+                *pattern_xy[pkey],
+                dist,
+                arr,
+                dep,
+                np.asarray(c["arr"], np.int64),
+                np.asarray(c["dep"], np.int64),
+            )
+            k_worst = int(np.argmax(err))
+            if err[k_worst] > tt_err[short]:
+                tt_err[short] = float(err[k_worst])
+                tt_at[short] = f"{tid} at {c['stops'][k_worst]}"
+            trip_count[short] += 1
             stops_ = [
                 (
                     float(dist[k]),
@@ -386,8 +529,25 @@ def bake_transit(ctx: BakeContext, days: list[date]) -> TransitResult:
     align = {r: float(np.median(v)) for r, v in sorted(align_by_route.items())}
     for r, m in align.items():
         (log.warning if m >= ALIGN_MAX_MEDIAN else log.info)("shape↔OSM median %s: %.1f m", r, m)
-    log.info("transit: %d routes, %d shapes, %d stations", len(routes), shapes.count, len(stations))
-    return TransitResult(sorted(by_day), trip_hours, align, float(np.percentile(snap, 99)))
+    for r, e in sorted(tt_err.items(), key=lambda kv: _natural(kv[0])):
+        (log.warning if e > TIMETABLE_MAX_S else log.info)(
+            "timetable %s: %d trips, worst %.1f s (%s)", r, trip_count[r], e, tt_at.get(r, "")
+        )
+    size = sum(f.stat().st_size for f in (ctx.out / "transit").rglob("*") if f.is_file())
+    secs = time.monotonic() - t_start
+    log.info(
+        "transit: %d routes, %d shapes, %d stations, %d trips, %.1f MB, %.0f s",
+        len(routes), shapes.count, len(stations), sum(trip_count.values()), size / 1e6, secs,
+    )  # fmt: skip
+    return TransitResult(
+        sorted(by_day),
+        trip_hours,
+        align,
+        float(np.percentile(snap, 99)),
+        dict(tt_err),
+        dict(trip_count),
+        secs,
+    )
 
 
 def _interp_xy(xy: np.ndarray, d: np.ndarray, at: float) -> np.ndarray:
