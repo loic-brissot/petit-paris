@@ -8,10 +8,13 @@ uv sync
 uv run pytest
 uv run petit-paris ingest --area m1-slice            # download (HTTP-cached) + normalize
 uv run petit-paris ingest --area m1-slice --only osm # one source
+uv run petit-paris bake --area m1-slice              # → out/v{build}/
+uv run petit-paris bake --only buildings             # one stage
 ```
 
 System tools: [`osmium-tool`](https://osmcode.org/osmium-tool/) (`brew install osmium-tool`,
-`apt install osmium-tool`).
+`apt install osmium-tool`) and Node.js (`npx gltfpack@1.3.0` is fetched on first use; set
+`GLTFPACK=/path/to/gltfpack` to use a native binary).
 
 | Path | What |
 |---|---|
@@ -36,3 +39,9 @@ tile for quick runs). Conventions (CRS, world origin, tile grid) live in `src/pe
 | `idfm-validations` | Daily validations + hourly profiles, latest quarter | `ridership_{daily,profile}.parquet` |
 | `paris-comptages-routiers` | Road counters, last 8 weeks, bake bbox | `road_{profile,segments}.parquet` |
 | `paris-comptages-velo` | Bike counters, last 8 weeks, bake bbox | `bike_{profile,sites}.parquet` |
+
+## Bake stages (`src/petit_paris/bake/`)
+
+| Stage | Writes | Notes |
+|---|---|---|
+| `buildings` | `tiles/{tile}/lod0.glb`, `lod1.glb` | Roofs by `c_forme_toit` (mansard, hip/gable, flat), walls by period, AO at wall bases, party walls hidden up to the neighbour's height. lod1 = blocks merged and simplified. Budgets checked per tile |
