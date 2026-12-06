@@ -10,13 +10,16 @@
 export const LAYERS = ["train", "car", "bike", "velib", "ped"] as const;
 export type Layer = (typeof LAYERS)[number];
 
-/** Instance caps (docs/M1-PLAN.md §8). Trains: all of them (bounded by the timetable). */
+/**
+ * Instance caps (docs/M1.1-PLAN.md §1.1: cars : bikes : pedestrians = 1 : 2 : 10, so 800 : 1 600 :
+ * 8 000). Trains: all of them (bounded by the timetable).
+ */
 export const CAPS: Record<Layer, number> = {
   train: 600,
-  car: 1500,
-  bike: 800,
+  car: 800,
+  bike: 1600,
   velib: 600,
-  ped: 2500,
+  ped: 8000,
 };
 export const MAX_STATIONS = 2048;
 

@@ -204,8 +204,8 @@ email. Packaging: `uv` builds a zip per function. Unit tests with recorded respo
 - **Quality tiers**: chosen from GPU caps + DPR + a 2-second frame-time probe, overridable. Low: no shadows,
   no post-FX, DPR ≤ 1.5, peds radius 300 m. High: shadows 2048, tilt-shift + outlines, DPR ≤ 2.
 - **Budgets (iPhone 12 / Pixel 6a, medium tier)**: first frame ≤ 4 s on fast 4G, ≤ 15 MB transferred
-  for the full slice, ≤ 400 k visible triangles, ≤ 120 draw calls, instance caps: cars 1 500, bikes 800,
-  Vélib' 600, pedestrians 2 500, trains: all.
+  for the full slice, ≤ 400 k visible triangles, ≤ 120 draw calls, instance caps: cars 800, bikes 1 600 (M1.1:
+  cars : bikes : pedestrians = 1 : 2 : 10), Vélib' 600, pedestrians 8 000, trains: all.
 
 ## 9. Infra changes
 
