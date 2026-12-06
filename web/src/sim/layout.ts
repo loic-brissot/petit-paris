@@ -12,10 +12,11 @@ export type Layer = (typeof LAYERS)[number];
 
 /**
  * Instance caps (docs/M1.1-PLAN.md §1.1: cars : bikes : pedestrians = 1 : 2 : 10, so 800 : 1 600 :
- * 8 000). Trains: all of them (bounded by the timetable).
+ * 8 000). Trains: all of them (bounded by the timetable; the city-wide weekday peak is about
+ * 740, docs/M2-PLAN.md C11).
  */
 export const CAPS: Record<Layer, number> = {
-  train: 600,
+  train: 1200,
   car: 800,
   bike: 1600,
   velib: 600,
