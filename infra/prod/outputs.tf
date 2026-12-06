@@ -13,3 +13,7 @@ output "site_url" {
 output "ci_deploy_role_arn" {
   value = aws_iam_role.ci_deploy.arn
 }
+
+output "ci_publish_assets_role_arn" {
+  value = aws_iam_role.ci_publish_assets.arn
+}

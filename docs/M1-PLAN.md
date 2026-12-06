@@ -170,7 +170,8 @@ CLI: `uv run petit-paris {ingest,bake,publish} --area m1-slice [--day YYYY-MM-DD
    Graphs: OSM → `igraph` (drive / bike / walk profiles).
    Calibration: IPF-style scaling of route demand so that baked edge flows match the hourly counter profiles
    (Paris counters for cars/bikes; ridership × profiles for walk).
-4. **publish**: `aws s3 sync out/v{build} assets/v{build}`, then write `assets/current.json` last.
+4. **publish**: upload `out/v{build}` to `assets/v{build}` (boto3, `.bin`/`.glb` brotli, immutable), then write
+   `assets/current.json` last; prune all but the newest 7 builds (never the live one).
 
 Runs in GitHub Actions (`pipeline.yml`): daily at 05:00 Europe/Paris + manual dispatch. It bakes yesterday, today + 7 service
 days, caches raw downloads, and assumes `petit-paris-ci-publish-assets` (OIDC, main only, write `assets/*`).
@@ -214,8 +215,9 @@ email. Packaging: `uv` builds a zip per function. Unit tests with recorded respo
   Lambdas' S3 and log writes; it gains only `lambda:InvokeFunction` on `function:petit-paris-*`, for the
   EventBridge Scheduler roles.
 - **Prod**: feeds (above), `petit-paris-ci-publish-assets` role (write `assets/*`), CloudFront unchanged.
-- **Verify in P6**: whether CloudFront compresses `model/gltf-binary` and `application/octet-stream`. If not, the
-  pipeline uploads `.bin` pre-compressed (`Content-Encoding: br`). GLB stays meshopt-compressed.
+- **Verified in P6**: CloudFront compresses `application/json` (br) but not `model/gltf-binary` nor
+  `application/octet-stream`. `publish` uploads `.bin` and `.glb` brotli-compressed (`Content-Encoding: br`):
+  meshopt output is built to be entropy-coded on top (m1-slice GLBs 10.1 → 4.3 MB, trips 22.9 → 6.0 MB).
 
 ## 10. PR breakdown
 

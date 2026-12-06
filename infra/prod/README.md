@@ -24,6 +24,7 @@ After the first apply, set the GitHub Actions secrets used by the deploy workflo
 gh secret set AWS_DEPLOY_ROLE_ARN --body "$(terraform output -raw ci_deploy_role_arn)"
 gh secret set WEB_BUCKET          --body "$(terraform output -raw web_bucket)"
 gh secret set DISTRIBUTION_ID     --body "$(terraform output -raw distribution_id)"
+gh secret set AWS_PUBLISH_ASSETS_ROLE_ARN --body "$(terraform output -raw ci_publish_assets_role_arn)"
 ```
 
 ## Secrets
