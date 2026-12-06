@@ -2,6 +2,14 @@
 
 import type { SimClock } from "../core/clock";
 import { config } from "../config";
+import {
+  parseRoutes,
+  parseSearchIndex,
+  parseStations,
+  type Route,
+  type Station,
+} from "../data/formats";
+import { type Build, fetchJson } from "../data/source";
 import { type Lang, pickLang, t } from "../i18n";
 import type { Movers } from "../render/movers";
 import { type QualityChoice, storeChoice } from "../render/quality";
@@ -12,6 +20,8 @@ import type { Layer } from "../sim/layout";
 import { h, svg } from "./dom";
 import { type Card, fromInspect, InspectCard } from "./inspect";
 import { InfoPanel } from "./panel";
+import { type Result, SearchIndex } from "./search";
+import { SearchBox } from "./searchbox";
 import { TimeBar } from "./timebar";
 
 const LANG_KEY = "pp.lang";
@@ -28,6 +38,7 @@ export function initialLang(): Lang {
 }
 
 export interface UIDeps {
+  build: Build;
   world: World;
   clock: SimClock;
   sim: SimHost;
@@ -43,6 +54,9 @@ export class UI {
   readonly card: InspectCard;
   readonly timebar: TimeBar;
   readonly panel: InfoPanel;
+  readonly search: SearchBox;
+  private transit: Promise<{ routes: Route[]; stations: Station[] }> | null =
+    null;
   private status = document.getElementById("status")!;
   private xray = document.getElementById("xray") as HTMLButtonElement;
   private langBtn: HTMLButtonElement;
@@ -60,7 +74,19 @@ export class UI {
     this.timebar = new TimeBar(clock, lang);
     this.card = new InspectCard(lang);
     this.panel = new InfoPanel(lang, d.quality);
-    document.body.append(this.timebar.el, this.card.el, this.panel.el);
+    this.search = new SearchBox(lang);
+    document.body.append(
+      this.timebar.el,
+      this.card.el,
+      this.panel.el,
+      this.search.el,
+    );
+    this.search.onPick = (r) => this.goTo(r);
+    const m = d.build.manifest;
+    if (m.search)
+      fetchJson(d.build.root + m.search)
+        .then((j) => this.search.setIndex(new SearchIndex(parseSearchIndex(j))))
+        .catch((e) => console.warn("[search] index:", e));
 
     // Tools: language, x-ray, info.
     const tools = document.getElementById("tools")!;
@@ -77,7 +103,7 @@ export class UI {
     this.infoBtn.append(
       svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
     );
-    tools.prepend(this.langBtn);
+    tools.prepend(this.search.button, this.langBtn);
     tools.append(this.infoBtn);
     this.xray.hidden = false;
     this.xray.onclick = () =>
@@ -127,9 +153,65 @@ export class UI {
     this.infoBtn.title = t(lang, "credits");
     this.infoBtn.setAttribute("aria-label", t(lang, "credits"));
     this.timebar.setLang(lang);
+    this.search.setLang(lang);
     this.card.setLang(lang);
     this.panel.setLang(lang);
     this.refreshNotice();
+  }
+
+  /** Fly to a search result; a station gets its card on arrival. */
+  private goTo(r: Result): void {
+    const { world } = this.d;
+    this.card.hide();
+    world.rig.follow = null;
+    world.rig.flyArc({ x: r.x, z: -r.y, width: r.width }, () => {
+      if (r.kind === "station" && r.ref) void this.showStop(r.ref);
+      else if (r.kind === "velib") this.showVelibNear(r.x, r.y);
+    });
+  }
+
+  /** A metro / RER / tram station's card: its name and lines. */
+  private async showStop(ref: string): Promise<void> {
+    const b = this.d.build;
+    const tr = b.manifest.transit;
+    this.transit ??= Promise.all([
+      fetchJson(b.transitRoot + tr.routes).then(parseRoutes),
+      fetchJson(b.transitRoot + tr.stations).then(parseStations),
+    ]).then(([routes, stations]) => ({ routes, stations }));
+    try {
+      const { routes, stations } = await this.transit;
+      const s = stations.find((x) => x.id === ref);
+      if (!s) return;
+      const lines = s.routes.map((k) => routes[k]!).filter(Boolean);
+      const label = (r: Route) =>
+        r.mode === "metro"
+          ? r.short
+          : r.mode === "rer"
+            ? `RER ${r.short}`
+            : r.short;
+      this.selected = null;
+      this.station = -1;
+      this.card.show({
+        kind: "stop",
+        title: s.name,
+        color: lines[0]?.color,
+        fields: { lines: lines.map(label).join(" · ") },
+        follow: false,
+      });
+    } catch (e) {
+      console.warn("[search] stations:", e);
+    }
+  }
+
+  /** The Vélib' station at a point, once the worker has sent the stations in view. */
+  private showVelibNear(x: number, y: number, tries = 10): void {
+    const k = this.d.velib.nearest(x, y, 40);
+    if (k >= 0) {
+      this.selected = null;
+      this.station = k;
+      this.card.show(this.stationCard(k));
+    } else if (tries > 0)
+      setTimeout(() => this.showVelibNear(x, y, tries - 1), 300);
   }
 
   /** A tap (not a drag) picks the nearest mover, else a Vélib' station. */

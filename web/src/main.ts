@@ -207,6 +207,7 @@ async function boot(): Promise<void> {
     governor.setTier(world.settings.lodNear);
   };
   const ui = new UI(lang, {
+    build,
     world,
     clock,
     sim,
