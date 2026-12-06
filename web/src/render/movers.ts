@@ -6,7 +6,6 @@
 import {
   BufferAttribute,
   BufferGeometry,
-  BoxGeometry,
   CapsuleGeometry,
   Color,
   DynamicDrawUsage,
@@ -16,12 +15,22 @@ import {
   Mesh,
   MeshLambertMaterial,
   type PerspectiveCamera,
+  Points,
+  ShaderMaterial,
   Vector2,
   Vector3,
   Vector4,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { CAPS, countOf, LAYERS, type Layer, type Views } from "../sim/layout";
+import {
+  bicycle,
+  bicycleLow,
+  part,
+  pedestrian,
+  pedestrianLow,
+} from "./figures";
+import { shared } from "./materials";
 import { BIKE, CAR_COLORS, PED, TAXI, VAN, VELIB } from "./palette";
 
 export const PALETTE_SIZE = 64;
@@ -32,21 +41,6 @@ export interface Variant {
   sy?: number;
   sz?: number;
   glow?: number;
-}
-
-/** Paint a part: `tint` 1 = takes the variant colour, 0 = keeps `color`. */
-function part(g: BufferGeometry, color: string, tint: number): BufferGeometry {
-  const n = g.getAttribute("position").count;
-  const c = new Color(color);
-  const col = new Float32Array(n * 3);
-  for (let k = 0; k < n; k++) c.toArray(col, k * 3);
-  g.setAttribute("color", new BufferAttribute(col, 3));
-  g.setAttribute(
-    "aTint",
-    new BufferAttribute(new Float32Array(n).fill(tint), 1),
-  );
-  if (g.index) return g.toNonIndexed();
-  return g;
 }
 
 /**
@@ -117,28 +111,6 @@ function carGeometry(): BufferGeometry {
   return mergeGeometries([part(body, "#ffffff", 1), part(cabin, "#5b6b80", 0)]);
 }
 
-function bikeGeometry(): BufferGeometry {
-  const frame = new BoxGeometry(0.2, 0.7, 1.8).translate(0, 0.55, 0);
-  const rider = new CapsuleGeometry(0.32, 0.6, 1, 4).translate(0, 1.45, 0.15);
-  return mergeGeometries([
-    part(frame, "#ffffff", 1),
-    part(rider, "#4b4f6b", 0),
-  ]);
-}
-
-function pedGeometry(): BufferGeometry {
-  const g = part(
-    new CapsuleGeometry(0.34, 1.0, 1, 5).translate(0, 0.85, 0),
-    "#f0d3b8",
-    1,
-  );
-  // The head (top cap) keeps the skin colour.
-  const pos = g.getAttribute("position");
-  const tint = g.getAttribute("aTint");
-  for (let k = 0; k < pos.count; k++) if (pos.getY(k) > 1.45) tint.setX(k, 0);
-  return g;
-}
-
 function trainGeometry(): BufferGeometry {
   // Unit length along z (scaled per variant), 5 m wide: chunkier than the 3 m tunnel tube.
   const g = new CapsuleGeometry(2.5, 1, 2, 8)
@@ -154,6 +126,8 @@ interface LayerSpec {
   /** Model scale as a function of the view width, so movers stay readable when zoomed out. */
   scale: (width: number) => number;
   glow?: number;
+  /** Levels of detail: `geometry` near the camera, `low` further out, a point sprite beyond. */
+  lod?: { low: () => BufferGeometry; walk: { rate: number; amp: number } };
 }
 
 const clamp = (v: number, a: number, b: number): number =>
@@ -177,28 +151,141 @@ export const LAYER_SPECS: Record<Layer, LayerSpec> = {
     scale: (w) => clamp(w / 450, 1, 3.2),
   },
   bike: {
-    geometry: bikeGeometry,
+    geometry: bicycle,
     variants: [{ color: BIKE }],
     scale: (w) => clamp(w / 350, 1, 3.5),
+    lod: { low: bicycleLow, walk: { rate: 1.4, amp: 0.5 } },
   },
   velib: {
-    geometry: bikeGeometry,
+    geometry: bicycle,
     // 0 mechanical, 1 e-bike.
     variants: [{ color: VELIB.mech }, { color: VELIB.ebike }],
     scale: (w) => clamp(w / 350, 1.2, 4),
+    lod: { low: bicycleLow, walk: { rate: 1.4, amp: 0.5 } },
   },
   ped: {
-    geometry: pedGeometry,
+    geometry: pedestrian,
     variants: PED.map((color) => ({ color })),
     scale: (w) => clamp(w / 150, 1.6, 2.6),
+    lod: { low: pedestrianLow, walk: { rate: 1.9, amp: 0.65 } },
   },
 };
 
-class MoverLayer {
-  readonly mesh: Mesh;
+/** Detail levels of the figure layers (docs/M1.1-PLAN.md §1.4). */
+export const LOD = {
+  /** Full-mesh radius around the view target (m), before the governor shrinks it. */
+  near: 250,
+  /** Most full-mesh instances drawn at once (all figure layers together). */
+  nearCap: 1200,
+  /** Most low-mesh instances per layer; the rest are point sprites. */
+  lowCap: 4000,
+  /** Low mesh out to this fraction of the tile near-LOD distance. */
+  lowShare: 0.6,
+} as const;
+
+/**
+ * Squared distance under which at most `cap` of the `n` squared distances fall, up to `max2`.
+ * A 64-bucket histogram, so the nearest instances win when the near ring is crowded.
+ */
+export function nearCut(
+  d2: Float32Array,
+  n: number,
+  max2: number,
+  cap: number,
+): number {
+  const B = 64;
+  const hist = new Uint32Array(B);
+  for (let k = 0; k < n; k++) {
+    const d = d2[k]!;
+    if (d <= max2) hist[Math.min(B - 1, Math.floor((d / max2) * B))]!++;
+  }
+  let acc = 0;
+  for (let b = 0; b < B; b++) {
+    if (acc + hist[b]! > cap) return (b / B) * max2;
+    acc += hist[b]!;
+  }
+  return max2;
+}
+
+/** One draw call: instanced meshes, or a point cloud for the far level. */
+class InstanceSet {
   readonly geometry = new InstancedBufferGeometry();
   readonly xf: InstancedBufferAttribute;
   readonly variant: InstancedBufferAttribute;
+  readonly phase: InstancedBufferAttribute;
+  readonly mesh: Mesh;
+  count = 0;
+
+  constructor(
+    base: BufferGeometry,
+    cap: number,
+    material: MeshLambertMaterial,
+  ) {
+    for (const name of ["position", "normal", "color", "aTint", "aLimb"]) {
+      this.geometry.setAttribute(name, base.getAttribute(name));
+    }
+    this.xf = new InstancedBufferAttribute(
+      new Float32Array(cap * 4),
+      4,
+    ).setUsage(DynamicDrawUsage);
+    this.variant = new InstancedBufferAttribute(
+      new Float32Array(cap),
+      1,
+    ).setUsage(DynamicDrawUsage);
+    this.phase = new InstancedBufferAttribute(
+      new Float32Array(cap),
+      1,
+    ).setUsage(DynamicDrawUsage);
+    this.geometry.setAttribute("aXf", this.xf);
+    this.geometry.setAttribute("aVar", this.variant);
+    this.geometry.setAttribute("aPh", this.phase);
+    this.geometry.instanceCount = 0;
+    this.mesh = new Mesh(this.geometry, material);
+    this.mesh.frustumCulled = false;
+    this.mesh.matrixAutoUpdate = false;
+  }
+
+  /** Append instance `k` of the layer's source arrays. */
+  push(
+    xf: Float32Array,
+    variant: Float32Array,
+    ids: Uint32Array,
+    k: number,
+  ): void {
+    const i = this.count++;
+    const a = this.xf.array as Float32Array;
+    a[4 * i] = xf[4 * k]!;
+    a[4 * i + 1] = xf[4 * k + 1]!;
+    a[4 * i + 2] = xf[4 * k + 2]!;
+    a[4 * i + 3] = xf[4 * k + 3]!;
+    (this.variant.array as Float32Array)[i] = variant[k]!;
+    // Golden-ratio hash of the stable id: each figure walks out of step.
+    (this.phase.array as Float32Array)[i] =
+      (Math.imul(ids[k]!, 2654435761) >>> 0) / 4294967296;
+  }
+
+  flush(): void {
+    for (const attr of [this.xf, this.variant, this.phase]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, this.count * attr.itemSize);
+      attr.needsUpdate = true;
+    }
+    this.geometry.instanceCount = this.count;
+  }
+}
+
+const FAR_SIZE = 1.8; // metres, before the layer scale
+
+class MoverLayer {
+  readonly mesh: Mesh;
+  /** Low-detail stand-ins and far dots (figure layers only). */
+  readonly low: InstanceSet | null;
+  readonly far: Points | null;
+  readonly material: MeshLambertMaterial;
+  readonly near: InstanceSet;
+  /** Every instance the sim sent, for picking and following, whatever level it is drawn at. */
+  readonly xf: Float32Array;
+  readonly variant: Float32Array;
   readonly ids: Uint32Array;
   readonly uniforms = {
     uPal: {
@@ -212,34 +299,88 @@ class MoverLayer {
     },
     uScale: { value: 1 },
     uGlow: { value: 0 },
+    uRate: { value: 0 },
+    uAmp: { value: 0 },
+    uTime: shared.uTime,
+  };
+  private d2: Float32Array;
+  private farPos: BufferAttribute | null = null;
+  private farVar: BufferAttribute | null = null;
+  private readonly farUniforms = {
+    uPal: this.uniforms.uPal,
+    uScale: this.uniforms.uScale,
+    uPxPerM: { value: 500 },
   };
   count = 0;
+  /** Drawn at each level at the last copy: [near, low, far]. */
+  levels: [number, number, number] = [0, 0, 0];
 
   constructor(
     readonly layer: Layer,
     readonly spec: LayerSpec,
   ) {
-    const base = spec.geometry();
-    for (const name of ["position", "normal", "color", "aTint"]) {
-      this.geometry.setAttribute(name, base.getAttribute(name));
-    }
     const cap = CAPS[layer];
-    this.xf = new InstancedBufferAttribute(
-      new Float32Array(cap * 4),
-      4,
-    ).setUsage(DynamicDrawUsage);
-    this.variant = new InstancedBufferAttribute(
-      new Float32Array(cap),
-      1,
-    ).setUsage(DynamicDrawUsage);
-    this.geometry.setAttribute("aXf", this.xf);
-    this.geometry.setAttribute("aVar", this.variant);
-    this.geometry.instanceCount = 0;
+    this.xf = new Float32Array(cap * 4);
+    this.variant = new Float32Array(cap);
     this.ids = new Uint32Array(cap);
+    this.d2 = new Float32Array(cap);
     this.setVariants(spec.variants);
     this.uniforms.uGlow.value = spec.glow ?? 0;
+    const walk = spec.lod?.walk;
+    this.uniforms.uRate.value = walk?.rate ?? 0;
+    this.uniforms.uAmp.value = walk?.amp ?? 0;
+    this.material = this.createMaterial(Boolean(spec.lod));
+    this.near = new InstanceSet(
+      spec.geometry(),
+      spec.lod ? LOD.nearCap : cap,
+      this.material,
+    );
+    this.mesh = this.near.mesh;
+    this.mesh.name = `movers:${layer}`;
+    if (spec.lod) {
+      this.low = new InstanceSet(
+        spec.lod.low(),
+        Math.min(cap, LOD.lowCap),
+        this.material,
+      );
+      this.low.mesh.name = `movers:${layer}:low`;
+      const g = new BufferGeometry();
+      this.farPos = new BufferAttribute(new Float32Array(cap * 3), 3).setUsage(
+        DynamicDrawUsage,
+      );
+      this.farVar = new BufferAttribute(new Float32Array(cap), 1).setUsage(
+        DynamicDrawUsage,
+      );
+      g.setAttribute("position", this.farPos);
+      g.setAttribute("aVar", this.farVar);
+      g.setDrawRange(0, 0);
+      this.far = new Points(g, this.createDotMaterial());
+      this.far.name = `movers:${layer}:far`;
+      this.far.frustumCulled = false;
+      this.far.onBeforeRender = (r, _s, camera) => {
+        this.farUniforms.uPxPerM.value =
+          (r.getDrawingBufferSize(tmp2).y *
+            camera.projectionMatrix.elements[5]!) /
+          2;
+      };
+    } else {
+      this.low = null;
+      this.far = null;
+    }
+  }
+
+  /** Every mesh of the layer, finest first. */
+  objects(): (Mesh | Points)[] {
+    return [
+      this.near.mesh,
+      ...(this.low ? [this.low.mesh] : []),
+      ...(this.far ? [this.far] : []),
+    ];
+  }
+
+  private createMaterial(animated: boolean): MeshLambertMaterial {
     const m = new MeshLambertMaterial({ vertexColors: true });
-    m.name = `movers-${layer}`;
+    m.name = `movers-${this.layer}`;
     m.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, this.uniforms);
       s.vertexShader = s.vertexShader
@@ -248,27 +389,38 @@ class MoverLayer {
           `#include <common>
           attribute vec4 aXf;
           attribute float aVar;
+          attribute float aPh;
           attribute float aTint;
+          attribute vec3 aLimb;
           uniform vec4 uPal[${PALETTE_SIZE}];
           uniform vec2 uShape[${PALETTE_SIZE}];
-          uniform float uScale;
+          uniform float uScale, uTime, uRate, uAmp;
           varying vec3 vTint;
           varying float vGlow;
           vec3 yaw(vec3 p, float a) {
             float c = cos(a), s = sin(a);
             return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+          }
+          // Swing a limb about the side axis through its pivot (weight 0 = rigid).
+          vec3 swing(vec3 p, vec3 limb, float ang) {
+            float a = ang * limb.x;
+            float c = cos(a), s = sin(a);
+            vec2 q = p.yz - limb.yz;
+            return vec3(p.x, limb.y + q.x * c - q.y * s, limb.z + q.x * s + q.y * c);
           }`,
         )
         .replace(
           "#include <beginnormal_vertex>",
-          `vec3 objectNormal = yaw(normal, aXf.w);`,
+          `${animated ? "float ang = sin((uTime * uRate + aPh) * 6.2831853) * uAmp;" : ""}
+          vec3 objectNormal = yaw(${animated ? "swing(normal, vec3(aLimb.x, 0.0, 0.0), ang)" : "normal"}, aXf.w);`,
         )
         .replace(
           "#include <begin_vertex>",
           `int vi = int(aVar + 0.5);
           vec4 pal = uPal[vi];
           vec2 shape = uShape[vi];
-          vec3 p = position * vec3(1.0, shape.x, shape.y);
+          vec3 p0 = ${animated ? "swing(position, aLimb, ang)" : "position"};
+          vec3 p = p0 * vec3(1.0, shape.x, shape.y);
           vec3 transformed = yaw(p * uScale, aXf.w) + aXf.xyz;
           vTint = mix(color, pal.rgb, aTint);
           vGlow = pal.w;`,
@@ -286,11 +438,30 @@ class MoverLayer {
           "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vTint * vGlow;",
         );
     };
-    m.customProgramCacheKey = () => `pp-movers-${PALETTE_SIZE}`;
-    this.mesh = new Mesh(this.geometry, m);
-    this.mesh.name = `movers:${layer}`;
-    this.mesh.frustumCulled = false;
-    this.mesh.matrixAutoUpdate = false;
+    m.customProgramCacheKey = () =>
+      `pp-movers-${PALETTE_SIZE}-${animated ? "walk" : "rigid"}`;
+    return m;
+  }
+
+  /** Far level: one flat dot per instance, sized in metres so it fades into the crowd. */
+  private createDotMaterial(): ShaderMaterial {
+    return new ShaderMaterial({
+      uniforms: this.farUniforms,
+      vertexShader: /* glsl */ `
+        attribute float aVar;
+        uniform vec4 uPal[${PALETTE_SIZE}];
+        uniform float uScale, uPxPerM;
+        varying vec3 vColor;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp(${FAR_SIZE.toFixed(1)} * uScale * uPxPerM / -mv.z, 1.5, 7.0);
+          vColor = uPal[int(aVar + 0.5)].rgb;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying vec3 vColor;
+        void main() { gl_FragColor = vec4(pow(vColor, vec3(0.4545)), 1.0); }`,
+    });
   }
 
   setVariants(vs: Variant[]): void {
@@ -302,27 +473,73 @@ class MoverLayer {
     });
   }
 
-  copy(v: Views): void {
+  /**
+   * Copy a sim frame. Figure layers are split by distance to the focus (x, z): the nearest within
+   * `nearR` get the full mesh (at most `nearCap` of them), the rest out to `lowR` a 12-triangle
+   * stand-in, and everything beyond a dot.
+   */
+  copy(
+    v: Views,
+    focus: Vector3,
+    nearR: number,
+    lowR: number,
+    nearCap: number,
+  ): void {
     const n = countOf(v, this.layer);
     const src = v.layers[this.layer];
-    (this.xf.array as Float32Array).set(src.xf.subarray(0, n * 4));
-    const vr = this.variant.array as Float32Array;
-    for (let k = 0; k < n; k++) vr[k] = src.variant[k]!;
+    this.xf.set(src.xf.subarray(0, n * 4));
+    for (let k = 0; k < n; k++) this.variant[k] = src.variant[k]!;
     this.ids.set(src.id.subarray(0, n));
-    this.xf.clearUpdateRanges();
-    this.xf.addUpdateRange(0, n * 4);
-    this.xf.needsUpdate = true;
-    this.variant.clearUpdateRanges();
-    this.variant.addUpdateRange(0, n);
-    this.variant.needsUpdate = true;
-    this.geometry.instanceCount = n;
     this.count = n;
+    if (!this.low || !this.far || !this.farPos || !this.farVar) {
+      this.near.count = 0;
+      for (let k = 0; k < n; k++)
+        this.near.push(this.xf, this.variant, this.ids, k);
+      this.near.flush();
+      this.levels = [n, 0, 0];
+      return;
+    }
+    for (let k = 0; k < n; k++) {
+      const dx = this.xf[4 * k]! - focus.x;
+      const dz = this.xf[4 * k + 2]! - focus.z;
+      this.d2[k] = dx * dx + dz * dz;
+    }
+    const cut = nearCut(this.d2, n, nearR * nearR, nearCap);
+    const lowMax = lowR * lowR;
+    this.near.count = 0;
+    this.low.count = 0;
+    let nf = 0;
+    const fp = this.farPos.array as Float32Array;
+    const fv = this.farVar.array as Float32Array;
+    for (let k = 0; k < n; k++) {
+      const d = this.d2[k]!;
+      if (d <= cut && this.near.count < LOD.nearCap) {
+        this.near.push(this.xf, this.variant, this.ids, k);
+      } else if (d <= lowMax && this.low.count < LOD.lowCap) {
+        this.low.push(this.xf, this.variant, this.ids, k);
+      } else {
+        fp[3 * nf] = this.xf[4 * k]!;
+        fp[3 * nf + 1] = this.xf[4 * k + 1]! + 1;
+        fp[3 * nf + 2] = this.xf[4 * k + 2]!;
+        fv[nf] = this.variant[k]!;
+        nf++;
+      }
+    }
+    this.near.flush();
+    this.low.flush();
+    this.farPos.clearUpdateRanges();
+    this.farPos.addUpdateRange(0, nf * 3);
+    this.farPos.needsUpdate = true;
+    this.farVar.clearUpdateRanges();
+    this.farVar.addUpdateRange(0, nf);
+    this.farVar.needsUpdate = true;
+    this.far.geometry.setDrawRange(0, nf);
+    this.levels = [this.near.count, this.low.count, nf];
   }
 
   /** Position of instance `k` (three.js space). */
   position(k: number, out: Vector3): Vector3 {
-    const a = this.xf.array as Float32Array;
-    return out.set(a[4 * k]!, a[4 * k + 1]!, a[4 * k + 2]!);
+    return out.set(this.xf[4 * k]!, this.xf[4 * k + 1]!, this.xf[4 * k + 2]!);
   }
 
   indexOf(id: number): number {
@@ -330,6 +547,8 @@ class MoverLayer {
     return -1;
   }
 }
+
+const tmp2 = new Vector2();
 
 export interface Pick {
   layer: Layer;
@@ -342,23 +561,55 @@ export class Movers {
   readonly layers = {} as Record<Layer, MoverLayer>;
   /** Layers that can be inspected / followed (pedestrians cannot). */
   pickable: Layer[] = ["train", "car", "bike", "velib"];
+  /** View target (x, z) the detail levels are measured from. */
+  readonly focus = new Vector3();
+  /** Tile near-LOD distance (m) and its tier setting: the governor's pressure on mover detail. */
+  private lodNear = 1400;
+  private lodTier = 1400;
   private tmp = new Vector3();
 
   constructor() {
     this.group.name = "movers";
     for (const l of LAYERS) {
       this.layers[l] = new MoverLayer(l, LAYER_SPECS[l]);
-      this.group.add(this.layers[l].mesh);
+      this.group.add(...this.layers[l].objects());
     }
   }
 
+  /**
+   * Where the camera looks and how much detail the budget allows: `lodNear` is the governor's
+   * current tile distance, `tier` its ceiling. The full-mesh radius and the low-mesh radius shrink
+   * with it.
+   */
+  setFocus(target: Vector3, lodNear: number, tier: number): void {
+    this.focus.copy(target);
+    this.lodNear = lodNear;
+    this.lodTier = tier;
+  }
+
+  /** Full-mesh radius now (m). */
+  get nearRadius(): number {
+    return LOD.near * Math.min(1, this.lodNear / this.lodTier);
+  }
+
   copy(v: Views): void {
-    for (const l of LAYERS) this.layers[l].copy(v);
+    const nearR = this.nearRadius;
+    const lowR = Math.max(nearR * 2, this.lodNear * LOD.lowShare);
+    // The full-mesh cap is shared by the figure layers, in proportion to what each sent.
+    const figures = LAYERS.filter((l) => LAYER_SPECS[l].lod);
+    const total = figures.reduce((a, l) => a + countOf(v, l), 0) || 1;
+    for (const l of LAYERS) {
+      const share = LAYER_SPECS[l].lod
+        ? Math.ceil((LOD.nearCap * countOf(v, l)) / total)
+        : 0;
+      this.layers[l].copy(v, this.focus, nearR, lowR, share);
+    }
   }
 
   setWidth(width: number): void {
-    for (const l of LAYERS)
+    for (const l of LAYERS) {
       this.layers[l].uniforms.uScale.value = LAYER_SPECS[l].scale(width);
+    }
   }
 
   setVariants(layer: Layer, vs: Variant[]): void {
@@ -369,6 +620,13 @@ export class Movers {
     const out = {} as Record<Layer, number>;
     for (const l of LAYERS) out[l] = this.layers[l].count;
     return out;
+  }
+
+  /** Instances drawn per level as "near/low/far", for the perf overlay. */
+  levelCounts(): string {
+    return LAYERS.filter((l) => LAYER_SPECS[l].lod)
+      .map((l) => `${l} ${this.layers[l].levels.join("/")}`)
+      .join(" ");
   }
 
   /** World position (three.js) of a mover by id, or null if it is not on screen data anymore. */
