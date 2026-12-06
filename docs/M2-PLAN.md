@@ -111,6 +111,10 @@ Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
 - **C14 City-wide sim:** the active ring of tiles around the camera, nearest tiles first. All trains
   are always simulated (about 1 000 at peak, cheap). Ambient caps come from M1.1, and the worker CPU
   is profiled on the Pixel 6a.
+  - As built: ring radius `width / 2 + 1 km`, clamped to 1.5–2 km, at most 50 tiles. Mover files
+    are fetched per tile and kind, nearest first, and evicted least recently wanted beyond 400.
+    Vélib' rides near the view follow the bike libraries of the tiles within 600 m of their
+    straight line (rides over about 7 km are drawn straight), so every browser draws the same path.
 - **C15 Launch polish:** the poster for paused mode, about/attribution panel, an Open Graph image
   and meta tags, a 404 page, `?perf` hidden from the UI.
 - **C16 Real-device perf pass (you):** `web/PERF.md` checks, city-wide, at the overview and the

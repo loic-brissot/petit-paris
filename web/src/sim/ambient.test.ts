@@ -18,7 +18,7 @@ import {
   poisson,
 } from "./ambient";
 import { allocate, countOf, views } from "./layout";
-import { loadMoverData } from "./moverdata";
+import { MoverStore } from "./moverdata";
 import { Sim } from "./sim";
 
 const F = new URL("../../../fixtures/", import.meta.url);
@@ -91,9 +91,19 @@ describe("Picker / variants / day types", () => {
   });
 });
 
+/** A store with every fixture file loaded. */
+async function loadedStore(): Promise<MoverStore> {
+  const store = await MoverStore.open(build, fetchJson, fetchBin);
+  const all = store.tiles.map((_, k) => k);
+  for (const kind of ["car", "bike", "walk", "peds"] as const)
+    store.want(kind, all);
+  await store.idle();
+  return store;
+}
+
 describe("AmbientModel on the fixtures", async () => {
-  const data = await loadMoverData(build, fetchJson, fetchBin);
-  const model = new AmbientModel(manifest, data);
+  const store = await loadedStore();
+  const model = new AmbientModel(manifest, store);
   const T = localToEpoch("2026-12-08", 8, 30);
 
   it("draws about rate × 5 min departures per slot", () => {
@@ -110,8 +120,8 @@ describe("AmbientModel on the fixtures", async () => {
     expect(n).toBeLessThan(45);
   });
 
-  it("is deterministic across model instances", () => {
-    const other = new AmbientModel(manifest, data);
+  it("is deterministic across model instances", async () => {
+    const other = new AmbientModel(manifest, await loadedStore());
     for (const mode of ["car", "bike", "walk"] as const) {
       expect(other.departures(T - 300, mode, 0)).toEqual(
         model.departures(T - 300, mode, 0),
@@ -122,7 +132,7 @@ describe("AmbientModel on the fixtures", async () => {
   it("keeps departures inside their slot and on known routes", () => {
     const s = localToEpoch("2026-12-08", 8, 15);
     for (const mode of ["car", "bike", "walk"] as const) {
-      const lib = model.libs[mode][0];
+      const lib = model.lib(mode, 0);
       for (const d of model.departures(s, mode, 0)) {
         expect(d.t0).toBeGreaterThanOrEqual(s);
         expect(d.t0).toBeLessThan(s + 300);
@@ -136,7 +146,7 @@ describe("AmbientModel on the fixtures", async () => {
   it("writes the same buffer for the same time, in any request order", () => {
     const run = (times: number[]) => {
       const sim = new Sim();
-      sim.add(new AmbientSource(new AmbientModel(manifest, data)));
+      sim.add(new AmbientSource(new AmbientModel(manifest, store)));
       const v = views(allocate(false));
       for (const t of times)
         sim.frame({ t, cx: 0, cz: 0, width: 400, pedRadius: 700 }, v);

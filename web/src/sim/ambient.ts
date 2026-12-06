@@ -3,21 +3,23 @@
 // route by weight and a start offset in the slot, then moves along it at the route's speed for the
 // departure hour. No floating-point library calls on the draw path (Math.exp etc. may differ by an ulp
 // between engines), so every browser draws the same movers.
+//
+// City-wide (docs/M2-PLAN.md §6 C14), only the tiles of the active ring around the view target are
+// simulated, nearest first, and only their files are held (`MoverStore`). A tile's movers depend on
+// its own files alone, so the ring changes which tiles are drawn, never what a tile draws.
 
 import {
   DAY_TYPES,
   type DayType,
-  type Demand,
   type Manifest,
   type MoverRoutes,
-  type PedSpawns,
 } from "../data/formats";
 import { SLOT, dowOf, slotAt } from "../core/time";
 import { PED } from "../render/palette";
 import { hashSeed, mulberry32, type Rng } from "../rng";
 import { along } from "./graph";
 import type { Layer, LayerWriter } from "./layout";
-import type { MoverData } from "./moverdata";
+import { type MoverStore, ringTiles } from "./moverdata";
 import {
   type FrameRequest,
   type InspectInfo,
@@ -127,6 +129,10 @@ interface TileLib {
   picker: Picker;
   /** Walk: picker per spawn point over the routes starting there. */
   byOrigin?: Picker[];
+  /** Walk: spawn rates, 72 per spawn. */
+  pedRate?: Float32Array;
+  /** Longest route duration, s (how far back slots can still have movers). */
+  maxDur: number;
 }
 
 /** Car look: 8 % taxis, 7 % vans, else one of the 8 colours. */
@@ -136,62 +142,86 @@ export function carVariant(u: number): number {
   return Math.min(7, Math.floor(((u - 0.15) / 0.85) * 8));
 }
 
-/** Generation core, independent of the worker: same inputs → same departures. */
+/**
+ * The active ring (C14): tiles whose centre is within `ringRadius(width)` of the view target, at
+ * most `RING.maxTiles`. Cars and bikes drive up to ~4 km from their tile, so the ring reaches past
+ * the view; it stops growing at `RING.max`, so the worker's cost does not grow with the area.
+ */
+export const RING = { min: 1500, max: 2000, reach: 1000, maxTiles: 50 };
+export const ringRadius = (width: number): number =>
+  Math.min(RING.max, Math.max(RING.min, width / 2 + RING.reach));
+/** A tile's walkers stay within ~1 km of it (walk routes ≤ 700 m from spawns inside the tile). */
+export const WALK_REACH = 1100;
+
+/** Generation core, independent of the worker: same tile files → same departures. */
 export class AmbientModel {
-  readonly libs: Record<AmbientMode, (TileLib | null)[]>;
-  /** Longest route duration per mode, s (how far back slots can still have movers). */
-  readonly maxDur: Record<AmbientMode, number>;
+  private libs = new Map<string, TileLib | null>();
   private cache = new Map<string, Departure[]>();
 
   constructor(
     readonly manifest: Manifest,
-    readonly data: MoverData,
+    readonly store: MoverStore,
   ) {
-    const hp = data.demand?.hourPeriod ?? [];
-    this.libs = { car: [], bike: [], walk: [] };
-    this.maxDur = { car: 0, bike: 0, walk: 0 };
-    for (const mode of ["car", "bike", "walk"] as const) {
-      this.libs[mode] = data.routes[mode].map((r, k) => {
-        if (!r || r.count === 0) return null;
-        const lib: TileLib = { routes: r, picker: new Picker(r.weight) };
-        if (mode === "walk") {
-          const n = data.peds[k]?.count ?? 0;
-          const lists: number[][] = Array.from({ length: n }, () => []);
-          for (let q = 0; q < r.count; q++) {
-            const o = r.origin[q]!;
-            if (o < n) lists[o]!.push(q);
-          }
-          lib.byOrigin = lists.map((l) => new Picker(r.weight, l));
-        }
-        for (let q = 0; q < r.count; q++) {
-          let minF = Infinity;
-          for (const p of new Set(hp))
-            minF = Math.min(minF, r.speedFactor[4 * q + p]!);
-          if (!Number.isFinite(minF) || minF <= 0) minF = 1;
-          const len = r.dist[r.vertexOffset[q + 1]! - 1]!;
-          this.maxDur[mode] = Math.max(
-            this.maxDur[mode],
-            len / (r.speed[q]! * minF),
-          );
-        }
-        return lib;
-      });
-      this.maxDur[mode] = Math.min(this.maxDur[mode], 3600);
+    store.onEvict.add((kind, k) => {
+      const mode: AmbientMode = kind === "peds" ? "walk" : kind;
+      this.libs.delete(`${mode}:${k}`);
+    });
+  }
+
+  /** The tile's library once its files are in (null: not loaded yet, or empty). */
+  lib(mode: AmbientMode, k: number): TileLib | null {
+    const id = `${mode}:${k}`;
+    const hit = this.libs.get(id);
+    if (hit !== undefined) return hit;
+    const s = this.store;
+    if (!s.settled(mode, k) || (mode === "walk" && !s.settled("peds", k)))
+      return null;
+    const lib = this.build(mode, k);
+    this.libs.set(id, lib);
+    return lib;
+  }
+
+  private build(mode: AmbientMode, k: number): TileLib | null {
+    const r = this.store.get(mode, k);
+    if (!r || r.count === 0) return null;
+    const lib: TileLib = { routes: r, picker: new Picker(r.weight), maxDur: 0 };
+    if (mode === "walk") {
+      const peds = this.store.get("peds", k);
+      if (!peds) return null;
+      const n = peds.count;
+      const lists: number[][] = Array.from({ length: n }, () => []);
+      for (let q = 0; q < r.count; q++) {
+        const o = r.origin[q]!;
+        if (o < n) lists[o]!.push(q);
+      }
+      lib.byOrigin = lists.map((l) => new Picker(r.weight, l));
+      lib.pedRate = peds.rate;
     }
+    const hp = new Set(this.store.demand?.hourPeriod ?? []);
+    for (let q = 0; q < r.count; q++) {
+      let minF = Infinity;
+      for (const p of hp) minF = Math.min(minF, r.speedFactor[4 * q + p]!);
+      if (!Number.isFinite(minF) || minF <= 0) minF = 1;
+      const len = r.dist[r.vertexOffset[q + 1]! - 1]!;
+      lib.maxDur = Math.max(lib.maxDur, len / (r.speed[q]! * minF));
+    }
+    lib.maxDur = Math.min(lib.maxDur, 3600);
+    return lib;
   }
 
   private speedOf(r: MoverRoutes, q: number, hour: number): number {
-    const p = this.data.demand?.hourPeriod[hour] ?? 2;
+    const p = this.store.demand?.hourPeriod[hour] ?? 2;
     const f = r.speedFactor[4 * q + p]!;
     return r.speed[q]! * (f > 0 ? f : 1);
   }
 
-  /** Departures of (slot starting at `start`, mode, tile index k), cached. */
+  /** Departures of (slot starting at `start`, mode, tile index k), cached. Empty until the tile's
+   * files are loaded. */
   departures(start: number, mode: AmbientMode, k: number): Departure[] {
-    const lib = this.libs[mode][k];
+    const lib = this.lib(mode, k);
     if (!lib) return [];
     const slot = slotAt(start);
-    const tile = this.data.tiles[k]!;
+    const tile = this.store.tiles[k]!;
     const key = `${slot.serviceDay}:${mode}:${tile}:${slot.index}`;
     let out = this.cache.get(key);
     if (out) return out;
@@ -215,18 +245,19 @@ export class AmbientModel {
       });
     };
     if (mode === "walk") {
-      const peds = this.data.peds[k] as PedSpawns;
-      for (let p = 0; p < peds.count; p++) {
-        const n = poisson((peds.rate[72 * p + 24 * dt + h]! * SLOT) / 3600, r);
+      const rate = lib.pedRate!;
+      for (let p = 0; p < lib.byOrigin!.length; p++) {
+        const n = poisson((rate[72 * p + 24 * dt + h]! * SLOT) / 3600, r);
         for (let i = 0; i < n; i++) {
           const route = lib.byOrigin![p]!.pick(r());
           add(route, r(), Math.floor(r() * PED.length));
         }
       }
     } else {
-      const demand = this.data.demand as Demand | null;
+      const demand = this.store.demand;
+      const d = this.store.demandRow[k]!;
       const row =
-        demand?.rates[mode][DAY_TYPES[dt]!][demand.tiles.indexOf(tile)];
+        demand && d >= 0 ? demand.rates[mode][DAY_TYPES[dt]!][d] : null;
       const n = row ? poisson((row[h]! * SLOT) / 3600, r) : 0;
       for (let i = 0; i < n; i++) {
         const route = lib.picker.pick(r());
@@ -234,14 +265,16 @@ export class AmbientModel {
         add(route, u, mode === "car" ? carVariant(r()) : 0);
       }
     }
-    if (this.cache.size > 4000) this.cache.clear();
+    if (this.cache.size > 12_000) this.cache.clear();
     this.cache.set(key, out);
     return out;
   }
 
   /** Every departure of a mode and tile still on its route at t, in slot then draw order. */
   *active(t: number, mode: AmbientMode, k: number): Generator<Departure> {
-    const first = Math.floor((t - this.maxDur[mode]) / SLOT) * SLOT;
+    const lib = this.lib(mode, k);
+    if (!lib) return;
+    const first = Math.floor((t - lib.maxDur) / SLOT) * SLOT;
     for (let s = first; s <= t; s += SLOT) {
       for (const d of this.departures(s, mode, k)) {
         if (d.t0 <= t && t < d.t0 + d.dur) yield d;
@@ -259,34 +292,42 @@ interface Live {
 export class AmbientSource implements SimSource {
   readonly name = "ambient";
   private pt = { x: 0, y: 0, dx: 0, dy: 0 };
-  /** Tile centres (world x, y), to serve the nearest tiles first when a layer hits its cap. */
-  private centres: [number, number][];
   private seen = new Map<number, Live>();
+  /** Tiles simulated in the last frame (perf overlay). */
+  ringSize = 0;
 
-  constructor(readonly model: AmbientModel) {
-    this.centres = model.data.tiles.map((id) => {
-      const [i, j] = id.split("_").map(Number) as [number, number];
-      return [(i + 0.5) * 500 - 652_000, (j + 0.5) * 500 - 6_862_000];
-    });
-  }
+  constructor(readonly model: AmbientModel) {}
 
   write(req: FrameRequest, out: Record<Layer, LayerWriter>): void {
     const t = req.t;
     const vx = req.cx;
     const vy = -req.cz;
-    const order = this.centres
-      .map((c, k) => [k, (c[0] - vx) ** 2 + (c[1] - vy) ** 2] as const)
-      .sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    const store = this.model.store;
+    const ring = ringTiles(
+      store.centres,
+      vx,
+      vy,
+      ringRadius(req.width),
+      RING.maxTiles,
+    );
+    this.ringSize = ring.length;
+    const ks = ring.map((r) => r.k);
+    store.want("car", ks);
+    store.want("bike", ks);
+    const walkRing =
+      req.pedRadius > 0
+        ? ring.filter((r) => Math.sqrt(r.d2) <= req.pedRadius + WALK_REACH)
+        : [];
+    const wk = walkRing.map((r) => r.k);
+    store.want("walk", wk);
+    store.want("peds", wk);
     this.seen.clear();
     const r2 = req.pedRadius * req.pedRadius;
     for (const mode of ["car", "bike", "walk"] as const) {
       const w = out[LAYER_OF[mode]];
-      if (mode === "walk" && req.pedRadius <= 0) continue;
-      for (const [k, d2] of order) {
-        const lib = this.model.libs[mode][k];
+      for (const { k } of mode === "walk" ? walkRing : ring) {
+        const lib = this.model.lib(mode, k);
         if (!lib) continue;
-        // A tile's walkers stay within ~1 km of it; skip tiles far outside the pedestrian disc.
-        if (mode === "walk" && Math.sqrt(d2) > req.pedRadius + 1100) continue;
         const R = lib.routes;
         let full = false;
         for (const d of this.model.active(t, mode, k)) {
