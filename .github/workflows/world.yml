@@ -1,0 +1,121 @@
+name: World
+
+# The world layer (docs/formats.md §1.6): ingest every source, bake assets/world/v{build}/ for all
+# of Paris (tiles, supertiles, landmarks, movers, Vélib' placement, search) and point
+# assets/current.json at it, keeping the transit build.
+#
+# Runs weekly (Monday 04:00 UTC), on manual dispatch, and on the daily check when a source that
+# shapes the world changed (`petit-paris world-digest`: Apur footprints, the commune outline). The
+# digest of the last published bake is remembered as a cache key, so an unchanged digest skips.
+
+on:
+  schedule:
+    - cron: "0 4 * * 1" # weekly bake
+    - cron: "30 2 * * *" # daily source check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: world
+  cancel-in-progress: false
+
+env:
+  AREA: paris
+  SITE: https://d3euf3c9j7yuof.cloudfront.net
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      digest: ${{ steps.digest.outputs.digest }}
+    defaults:
+      run:
+        working-directory: pipeline
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pipeline/uv.lock
+      - run: uv sync --frozen
+      - name: Digest of the world's trigger sources
+        id: digest
+        run: echo "digest=$(uv run petit-paris world-digest)" >> "$GITHUB_OUTPUT"
+      - name: Was this digest already baked?
+        id: seen
+        uses: actions/cache/restore@v6
+        with:
+          path: pipeline/.world-digest
+          key: world-digest-${{ steps.digest.outputs.digest }}
+          lookup-only: true
+      - name: Decide
+        id: decide
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          HIT: ${{ steps.seen.outputs.cache-hit }}
+        run: |
+          run=true
+          if [ "$SCHEDULE" = "30 2 * * *" ] && [ "$HIT" = "true" ]; then run=false; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "digest ${{ steps.digest.outputs.digest }}, seen=$HIT, run=$run"
+
+  bake:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: pipeline
+    steps:
+      - uses: actions/checkout@v7
+      - name: System tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: pipeline/uv.lock
+      - name: Restore raw downloads
+        uses: actions/cache@v6
+        with:
+          path: pipeline/data/raw
+          key: world-raw-${{ github.run_id }}
+          restore-keys: world-raw-
+      - run: uv sync --frozen
+      - name: Ingest
+        run: uv run petit-paris ingest --area "$AREA" --layer world
+      - name: Bake
+        run: uv run petit-paris bake --area "$AREA" --layer world
+      - name: Sizes
+        run: |
+          du -sh out/world/v*
+          du -sh out/world/v*/* | sort -h | tail -8
+      - if: github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_PUBLISH_ASSETS_ROLE_ARN }}
+          aws-region: eu-west-3
+      - if: github.ref == 'refs/heads/main'
+        name: Publish
+        env:
+          PETIT_PARIS_BUCKET: ${{ secrets.WEB_BUCKET }}
+        run: uv run petit-paris publish --layer world
+      - if: github.ref == 'refs/heads/main'
+        name: Check the CDN serves the build
+        run: bash ../.github/scripts/check-live.sh world "$(ls out/world | sed 's|^v||' | sort | tail -1)"
+      - if: github.ref == 'refs/heads/main'
+        name: Remember the digest
+        run: echo "${{ needs.check.outputs.digest }}" > .world-digest
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: pipeline/.world-digest
+          key: world-digest-${{ needs.check.outputs.digest }}

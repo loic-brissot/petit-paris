@@ -14,7 +14,7 @@ without breaking the €10/month budget.
 
 | Topic | Decision |
 |---|---|
-| Area | Paris intra-muros, **Bois de Boulogne and Bois de Vincennes included** (they are Paris and mostly park, so cheap). Tiles = 500 m grid cells that intersect the commune polygon (IGN ADMIN EXPRESS, Etalab 2.0). Expect about 530 tiles (bbox: 777) |
+| Area | Paris intra-muros, **Bois de Boulogne and Bois de Vincennes included** (they are Paris and mostly park, so cheap). Tiles = 500 m grid cells that intersect the commune polygon (IGN ADMIN EXPRESS, Etalab 2.0). 490 tiles (bbox: 777), counted in P7 |
 | Bake margin | 1 km around Paris for transit, graphs and routes, so movers enter and leave at the périphérique. Buildings only inside Paris |
 | Transit | All metro lines, RER A–E, and **every tram line with a stop inside Paris**, chosen from the data, with no fixed list (today T2, T3a, T3b, T9, and any extension in the feed). Tram is surface-only and uses the same trip format as metro/RER |
 | Ambient | City-wide route libraries and calibration on every Paris road and bike counter. The 1 : 2 : 10 rule from M1.1 holds everywhere. Simulation stays near the camera: the worker runs only the tiles in the active ring |
@@ -31,7 +31,7 @@ without breaking the €10/month budget.
 
 ## 3. Sizing (from the M1 build `2026-12-06T06-43Z-7a92f37`)
 
-| Item | M1 slice (30 tiles) | All of Paris (about 530 tiles), estimate |
+| Item | M1 slice (30 tiles) | All of Paris (490 tiles), estimate |
 |---|---|---|
 | Buildings LOD0 + LOD1 + ground | 4.3 MB | 40–60 MB (centre tiles are the densest; the Bois are almost empty) |
 | Route libraries (car/bike/walk) | 2.3 MB | 35–45 MB |
@@ -41,11 +41,11 @@ without breaking the €10/month budget.
 | Initial load, overview | 1.9 MB | ≤ 8 MB: supertiles (below) + transit hour + JS |
 
 **Overview draw calls are the hard problem.** At 30 tiles the overview already costs 93 draw calls.
-530 tiles at one call each would be more than 1 000. Hence:
+490 tiles at two calls each (buildings, ground) would be about 1 000. Hence:
 
 - **LOD2 supertiles:** 2 km × 2 km (4 × 4 tiles). Blocks are merged and simplified, landmarks keep
-  their shapes, and the ground is one flat mesh. Paris needs about 35 supertiles, so about
-  70 draw calls at the overview.
+  their shapes, and the ground is one flat mesh. Paris needs 43 supertiles, so about
+  90 draw calls at the overview.
 - The client picks a level per area: LOD0 under about 1.4 km (the governor adjusts this), LOD1 to
   about 4 km, LOD2 beyond. Each level fades over the one below as it loads, so nothing pops.
 - **GPU memory:** cap the meshes held on mobile at about 150 MB and evict the least recently used

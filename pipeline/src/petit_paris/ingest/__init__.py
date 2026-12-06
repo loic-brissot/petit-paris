@@ -13,7 +13,7 @@ from .. import paths
 from ..areas import Area
 from ..http import Fetched
 from . import gtfs, normalize, osm
-from .sources import SOURCES, SOURCES_BY_ID
+from .sources import LAYER_SOURCES, SOURCES, SOURCES_BY_ID
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,8 @@ def _normalize(area: Area, source_id: str, files: list[Fetched]) -> None:
             )
         case "ign-bdtopo":
             pass  # consumed by the buildings step
+        case "ign-admin-express":
+            _check_outline(files[0].path)
         case "osm":
             clip = osm.extract(files[0].path, area.bake_bbox_wgs84, w / "osm.pbf")
             for name, gdf in osm.read_osm(clip).items():
@@ -80,8 +82,36 @@ def _normalize(area: Area, source_id: str, files: list[Fetched]) -> None:
             raise ValueError(source_id)
 
 
-def run(area: Area, only: Iterable[str] | None = None) -> None:
-    wanted = list(only) if only else [s.id for s in SOURCES]
+OUTLINE_DRIFT_M2 = 1000.0
+
+
+def _check_outline(path) -> None:
+    """Warn when the published commune no longer matches the vendored `paris` outline."""
+    import shapely
+    from shapely.geometry import shape
+
+    from ..areas import paris_outline
+
+    fc = json.loads(path.read_bytes())
+    if not fc.get("features"):
+        log.warning("admin express: no commune in the response")
+        return
+    now = shape(fc["features"][0]["geometry"])
+    drift = shapely.symmetric_difference(now, paris_outline()).area
+    (log.warning if drift > OUTLINE_DRIFT_M2 else log.info)(
+        "admin express: commune differs from data/paris.geojson by %.0f m²%s", drift,
+        " — update the vendored outline" if drift > OUTLINE_DRIFT_M2 else "",
+    )  # fmt: skip
+
+
+def run(area: Area, only: Iterable[str] | None = None, layer: str | None = None) -> None:
+    """Ingest `only` (source ids), else the sources of `layer`, else every source."""
+    if only:
+        wanted = list(only)
+    elif layer:
+        wanted = list(LAYER_SOURCES[layer])
+    else:
+        wanted = [s.id for s in SOURCES]
     unknown = set(wanted) - set(SOURCES_BY_ID)
     if unknown:
         raise SystemExit(f"unknown sources: {sorted(unknown)}")

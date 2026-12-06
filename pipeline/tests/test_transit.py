@@ -212,18 +212,18 @@ def test_bake_transit_end_to_end(tmp_path, monkeypatch):
     _mini_work(ctx.work)
     res = tr.bake_transit(ctx, [date(2026, 12, 8)])
     assert res.trip_hours == {"2026-12-08": [8, 9, 24, 25]}
-    routes = fmt.load_routes((ctx.out / "transit/routes.json").read_bytes())
+    routes = fmt.load_routes(ctx.path("transit/routes.json").read_bytes())
     # T4 has no stop inside the area's tiles; metro first, then tram.
     assert [(r["short"], r["mode"]) for r in routes] == [("1", "metro"), ("T9", "tram")]
     assert routes[0]["color"] == "#ffbe00"
-    stations = fmt.load_stations((ctx.out / "transit/stations.json").read_bytes())
+    stations = fmt.load_stations(ctx.path("transit/stations.json").read_bytes())
     # Metro stops at x = −2400 … 1600 lie in the bbox: 9 stations; and the 6 tram stations.
     metro = [s for s in stations if s["id"].startswith("R1P")]
     assert [s["id"] for s in metro] == [f"R1P{k}" for k in range(1, 10)]
     assert all(s["modes"] == ["metro"] for s in metro)
     tram = [s for s in stations if s["id"].startswith("RT9P")]
     assert len(tram) == 6 and all(s["modes"] == ["tram"] for s in tram)
-    shapes = fmt.read_shapes((ctx.out / "transit/shapes.bin").read_bytes())
+    shapes = fmt.read_shapes(ctx.path("transit/shapes.bin").read_bytes())
     # The tram crosses the metro tunnel's extent yet stays on the surface.
     assert shapes.count == 2 and shapes.route[1] == 1
     assert (shapes.shape(1)[0][:, 2] == 0).all()
@@ -247,12 +247,12 @@ def test_bake_transit_end_to_end(tmp_path, monkeypatch):
     # Cut from one stop before the bbox (x = −2900) to the last stop (x = 1600).
     assert xyz[0, 0] == pytest.approx(-2900, abs=1) and xyz[-1, 0] == pytest.approx(1600, abs=1)
     assert xyz[:, 2].min() == tr.DEPTH["metro"] and xyz[0, 2] == 0
-    t8 = fmt.read_trips((ctx.out / "transit/2026-12-08/08.bin").read_bytes())
-    t9 = fmt.read_trips((ctx.out / "transit/2026-12-08/09.bin").read_bytes())
+    t8 = fmt.read_trips(ctx.path("transit/2026-12-08/08.bin").read_bytes())
+    t9 = fmt.read_trips(ctx.path("transit/2026-12-08/09.bin").read_bytes())
     # 09.bin also holds the tram trip.
     assert t8.count == 1 and t9.count == 2 and t8.trip_key[0] == t9.trip_key[0]
     assert t9.route.tolist() == [0, 1] and t9.shape.tolist() == [0, 1]
-    t25 = fmt.read_trips((ctx.out / "transit/2026-12-08/25.bin").read_bytes())
+    t25 = fmt.read_trips(ctx.path("transit/2026-12-08/25.bin").read_bytes())
     # Spot check against the stop times: at 24:58 + k min the train is at x = −2900 + 500 k.
     n = t25.stop_offset[1]
     assert n == 10
