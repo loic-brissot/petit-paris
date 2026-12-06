@@ -217,7 +217,7 @@ def test_bake_movers_end_to_end(tmp_path, monkeypatch):
     rep = movers.bake_pedestrians(ctx, roads, stations)
     p = fmt.read_peds((ctx.out / "peds/1304_13724.bin").read_bytes())
     assert list(p.kind) == [0, 0]  # the two entrances (the POI is in another tile)
-    assert np.isclose(p.rate[:, 0, 8].sum() / p.rate[:, 0, 18].sum(), 0.6 / 0.4, rtol=1e-4)
+    assert np.allclose(p.rate[0], p.rate[1])  # same station: its entrances share the flow evenly
     w = fmt.read_mover_routes((ctx.out / "movers/walk/1304_13724.bin").read_bytes())
     assert set(w.origin) == {0, 1} and w.count == 2 * movers.WALK_ROUTES
     # Walk routes start exactly at their spawn point.
@@ -235,3 +235,46 @@ def test_route_library_is_deterministic(mode):
     a = movers.route_library(gr, ["1304_13724"], 10, mode)
     b = movers.route_library(gr, ["1304_13724"], 10, mode)
     assert [r.edges for r in a] == [r.edges for r in b]
+
+
+def _lengths(r: fmt.MoverRoutes) -> np.ndarray:
+    return r.dist[r.vertex_offset[1:] - 1]
+
+
+def test_density_ratio_cars_bikes_walkers(tmp_path, monkeypatch):
+    """Cars : bikes : walkers on screen = 1 : 2 : 10 per tile and hour (bikes minus the Vélib'
+    share), with the peak of cars over the area at `CAR_PEAK`."""
+    monkeypatch.setattr(paths, "DATA", tmp_path / "data")
+    monkeypatch.setattr(paths, "OUT", tmp_path / "out")
+    area = get_area("m1-slice")
+    ctx = BakeContext.create(area, "2026-12-08T05-00Z-0000000")
+    roads = _grid(oneway_row=None)
+    _work(ctx, roads)
+    rep = movers.bake_vehicles(ctx, roads)
+    stations = pd.DataFrame({"stop_id": ["IDFM:71264"], "x": [OX + 20], "y": [OY]})
+    movers.bake_pedestrians(ctx, roads, stations)
+    D = np.load(ctx.work / "movers_density.npy")
+    assert D.shape == (3, 30, 24)
+    assert np.isclose(D.sum(axis=1).max(), movers.CAR_PEAK)
+    assert np.isclose(rep["car"]["peak_on_screen"], movers.CAR_PEAK, rtol=1e-3)
+    demand = fmt.load_demand((ctx.out / "movers/demand.json").read_bytes())
+    for i, tile in enumerate(area.tile_ids):
+        if D[:, i].sum() == 0:
+            continue
+        for mode, ratio in (("car", 1.0), ("bike", 2.0 * (1 - movers.VELIB_SHARE))):
+            r = fmt.read_mover_routes((ctx.out / f"movers/{mode}/{tile}.bin").read_bytes())
+            trip_h = (
+                float((r.weight * _lengths(r) / r.speed).sum()) / movers._mode_factor(mode) / 3600
+            )
+            for d, dt in enumerate(("weekday", "saturday", "sunday_holiday")):
+                on_screen = np.array(demand["rates"][mode][dt][i]) * trip_h
+                assert np.allclose(on_screen, ratio * D[d, i], rtol=2e-3, atol=2e-3), (mode, tile)
+    # Walkers: in the tile with spawns (the pedestrian fixture has them in 1304_13724).
+    i = area.tile_ids.index("1304_13724")
+    p = fmt.read_peds((ctx.out / "peds/1304_13724.bin").read_bytes())
+    w = fmt.read_mover_routes((ctx.out / "movers/walk/1304_13724.bin").read_bytes())
+    dur = np.zeros(p.count)
+    for k in range(w.count):
+        dur[w.origin[k]] += _lengths(w)[k] / w.speed[k] / 3600 / np.bincount(w.origin)[w.origin[k]]
+    on_screen = (p.rate * dur[:, None, None]).sum(axis=0)
+    assert np.allclose(on_screen, 10.0 * D[:, i], rtol=2e-3, atol=2e-3)

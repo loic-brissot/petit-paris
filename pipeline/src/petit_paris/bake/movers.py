@@ -9,13 +9,21 @@ Car / bike
      hour, average weekday hour). Model edge flow = Σ x_k over routes using the edge. Each step
      multiplies x_k by the geometric mean of target/model over the counted edges it crosses; routes
      crossing no counter follow the global median ratio. Tile rate R_t = Σ x_k, weight w_k ∝ x_k.
-  4. rates[mode][dayType][tile][h] = R_t × P[dayType][h], with P the mean counter profile
-     normalized so the weekday hours average to 1.
+
+Density (M1.1 §1.1)
+  Cars, bikes and pedestrians on screen follow one display density D[dayType][tile][h]: cars = D,
+  bikes = 2 D (private bikes + the client's live Vélib' layer, see `VELIB_SHARE`), walkers = 10 D.
+  D's tile pattern is the mean of the car and bike calibrated flows, its hourly shape the mean of
+  the car and bike counter profiles, and its scale puts `CAR_PEAK` cars on screen across the area at
+  the busiest hour. Departure rates are then D × ratio / mean trip duration, so the ratio holds in
+  every tile at every hour wherever the mode has routes. D is handed to `bake_pedestrians` through
+  `work/movers_density.npy`.
 
 Walk
   Spawns are station entrances (ridership × hourly profile, split among the station's entrances,
   scaled so the busiest tile peaks at `PED_PEAK_PER_TILE` walkers) and POIs (a generic curve at
-  `POI_RATE` display walkers / hour). Each spawn gets `WALK_ROUTES` short routes.
+  `POI_RATE` display walkers / hour). That fixes the mix between spawns; each tile's rates are then
+  rescaled hour by hour to 10 D. Each spawn gets `WALK_ROUTES` short routes.
 """
 
 from __future__ import annotations
@@ -44,11 +52,18 @@ SPEED_FACTOR = {  # night, amPeak, midday, pmPeak
     "walk": [1.0, 1.05, 1.0, 1.0],
 }
 ROUTES_PER_TILE = {"car": 120, "bike": 80}
-# Counters give real flows; the client shows a fraction of them. Rates are scaled so that, at the
-# busiest hour, about this many movers of the mode are on screen across the area (instance caps:
-# cars 1 500, bikes 800, pedestrians 2 500 — M1-PLAN §8).
-DISPLAY_CONCURRENT = {"car": 1200, "bike": 600}
-PED_PEAK_PER_TILE = 250  # concurrent pedestrians in the busiest tile at its busiest hour
+# Counters give real flows; the client shows a fraction of them. One display density D (cars on
+# screen per tile and hour) drives all modes: cars D, bikes 2 D, walkers 10 D. At the busiest hour
+# `CAR_PEAK` cars are on screen across the area (client caps: cars 800, bikes 1 600, pedestrians
+# 8 000 — web/src/sim/layout.ts).
+CAR_PEAK = 700
+DENSITY_RATIO = {"car": 1.0, "bike": 2.0, "walk": 10.0}
+# Share of the bike target the client's live Vélib' layer supplies; the baked private bikes make up
+# the rest, so private + Vélib' together match 2 D.
+VELIB_SHARE = 0.2
+# Relative mix of spawns: the busiest tile's station walkers at its busiest hour, before the tile
+# is rescaled to 10 D.
+PED_PEAK_PER_TILE = 250
 SIMPLIFY = 0.75  # m, route polylines
 MIN_TRIP, MAX_TRIP = (
     {"car": 600, "bike": 500, "walk": 120},
@@ -292,10 +307,24 @@ def _dedupe(xy: np.ndarray) -> np.ndarray:
     return xy
 
 
+def display_density(
+    shares: dict[str, np.ndarray], profiles: dict[str, np.ndarray], peak: float = CAR_PEAK
+) -> np.ndarray:
+    """The display density D[dayType][tile][hour] = cars on screen: tile pattern = mean of the
+    modes' flow shares (a tile with no routes in some mode gets 0, so every ratio holds where it is
+    shown), hourly shape = mean of the modes' counter profiles, scaled so that the busiest hour
+    puts `peak` cars on screen across all tiles."""
+    w = np.mean([shares[m] for m in shares], axis=0)
+    w = np.where(np.all([shares[m] > 0 for m in shares], axis=0), w, 0.0)
+    shape = np.mean([profiles[m] for m in profiles], axis=0)  # (3, 24)
+    d = shape[:, None, :] * (w / max(w.sum(), 1e-12))[None, :, None]
+    return d * (peak / max(float(d.sum(axis=1).max()), 1e-12))
+
+
 def bake_vehicles(ctx: BakeContext, roads: gpd.GeoDataFrame) -> dict:
     tiles = ctx.area.tile_ids
-    rates: dict[str, dict[str, list[list[float]]]] = {}
     report = {}
+    fit = {}
     for mode in ("car", "bike"):
         gr = build_graph(roads, mode, ztl_paris_centre() if mode == "car" else None)
         routes = route_library(gr, tiles, ROUTES_PER_TILE[mode], mode)
@@ -317,14 +346,32 @@ def bake_vehicles(ctx: BakeContext, roads: gpd.GeoDataFrame) -> dict:
         prior = np.array([PRIOR_RATE[mode] / n_tile[r.tile] for r in routes])
         x, err = calibrate([set(r.edges) for r in routes], counters, targets, prior)
         P = hourly_profile(prof, key, mode)
-        # Display scale: peak-hour concurrency = Σ rate × duration.
         dur_h = np.array([r.duration / _mode_factor(mode) for r in routes]) / 3600
-        concurrent = float((x * dur_h).sum() * P.max())
-        scale = DISPLAY_CONCURRENT[mode] / max(concurrent, 1e-9)
-        x = x * scale
-        rate_t = {t: float(sum(x[k] for k, r in enumerate(routes) if r.tile == t)) for t in tiles}
+        rate_t = np.array([sum(x[k] for k, r in enumerate(routes) if r.tile == t) for t in tiles])
+        conc_t = np.array(
+            [sum(x[k] * dur_h[k] for k, r in enumerate(routes) if r.tile == t) for t in tiles]
+        )
+        fit[mode] = {"routes": routes, "x": x, "P": P, "rate_t": rate_t, "conc_t": conc_t}
+        report[mode] = {
+            "routes": len(routes),
+            "counters_matched": len(counters),
+            "calibration_median_abs_log": round(err, 3),
+        }
+
+    # One display density for all modes (module docstring).
+    shares = {m: f["conc_t"] / max(f["conc_t"].sum(), 1e-12) for m, f in fit.items()}
+    density = display_density(shares, {m: f["P"] for m, f in fit.items()})
+    np.save(ctx.work / "movers_density.npy", density)
+    rates: dict[str, dict[str, list[list[float]]]] = {}
+    for mode, f in fit.items():
+        routes, x = f["routes"], f["x"]
+        # Mean trip time in the tile (h): departures/h × this = movers on screen.
+        trip_h = np.where(f["rate_t"] > 0, f["conc_t"] / np.maximum(f["rate_t"], 1e-12), 1.0)
+        ratio = DENSITY_RATIO[mode] * (1 - VELIB_SHARE if mode == "bike" else 1.0)
+        rate = ratio * density / trip_h[None, :, None]  # (3, T, 24) departures per hour
+        rate[:, f["rate_t"] <= 0, :] = 0.0
         rates[mode] = {
-            dt: [[round(rate_t[t] * float(P[d, h]), 3) for h in range(24)] for t in tiles]
+            dt: [[round(float(v), 3) for v in rate[d, i]] for i in range(len(tiles))]
             for d, dt in enumerate(DAY_TYPES)
         }
         for t in tiles:
@@ -332,13 +379,12 @@ def bake_vehicles(ctx: BakeContext, roads: gpd.GeoDataFrame) -> dict:
             tot = sum(x[k] for k in idx)
             w = np.array([x[k] / tot for k in idx]) if tot > 0 else np.ones(len(idx))
             _write_routes(ctx, mode, t, [routes[k] for k in idx], w)
-        report[mode] = {
-            "routes": len(routes),
-            "counters_matched": len(counters),
-            "calibration_median_abs_log": round(err, 3),
-            "display_scale": round(scale, 4),
-            "departures_per_hour_weekday_mean": round(sum(rate_t.values()), 1),
-        }
+        report[mode]["departures_per_hour_weekday_mean"] = round(
+            float(rate[0].sum(axis=0).mean()), 1
+        )
+        report[mode]["peak_on_screen"] = round(
+            float((rate * trip_h[None, :, None]).sum(axis=1).max()), 1
+        )
         log.info("movers %s: %s", mode, report[mode])
     demand = {"schema": 1, "hourPeriod": HOUR_PERIOD, "tiles": tiles, "rates": rates}
     ctx.write("movers/demand.json", fmt.dump_demand(demand))
@@ -439,24 +485,45 @@ def bake_pedestrians(ctx: BakeContext, roads: gpd.GeoDataFrame, stations_l93: pd
         built.append((t, keep_xy, keep_rate, keep_kind, routes))
 
     # Scale station flows (real people) to display walkers: concurrency = rate × walk duration.
-    peak = 0.0
-    for _t, _xy, rate_, kind_, routes_ in built:
-        if not routes_:
-            continue
+    def spawn_dur(kind_: list, routes_: list[Route]) -> np.ndarray:
         dur = np.zeros(len(kind_))
         n = np.zeros(len(kind_))
         for r in routes_:
             dur[r.origin] += r.duration / 3600
             n[r.origin] += 1
-        dur = dur / np.maximum(n, 1)
+        return dur / np.maximum(n, 1)
+
+    peak = 0.0
+    for _t, _xy, rate_, kind_, routes_ in built:
+        if not routes_:
+            continue
+        dur = spawn_dur(kind_, routes_)
         k0 = np.asarray(kind_) == 0
         if k0.any():
             conc = (np.asarray(rate_)[k0] * dur[k0, None, None]).sum(axis=0)
             peak = max(peak, float(conc.max()))
     scale = PED_PEAK_PER_TILE / peak if peak > 0 else 1.0
+    # Then fit each tile to the shared display density: walkers on screen = 10 D, hour by hour.
+    density = np.load(ctx.work / "movers_density.npy")  # (3, tiles, 24), from bake_vehicles
+    fits = []
     for t, xy_, rate_, kind_, routes_ in built:
         r = np.asarray(rate_, np.float32).reshape(-1, 3, 24).copy()
         r[np.asarray(kind_, np.uint8) == 0] *= scale
+        if routes_ and len(r):
+            dur = spawn_dur(kind_, routes_)[:, None, None]
+            conc = (r * dur).sum(axis=0)  # (3, 24)
+            # Hours where no spawn has a profile (a station's ridership is zero then): fall back
+            # to the tile's mean spawn mix so walkers still follow the density.
+            gap = conc <= 1e-9
+            if gap.any() and not gap.all():
+                mix = r.mean(axis=(1, 2), keepdims=True)
+                r = np.where(gap[None], mix, r)
+                conc = (r * dur).sum(axis=0)
+            target = DENSITY_RATIO["walk"] * density[:, tiles.index(t.id), :]
+            r *= np.where(conc > 1e-9, target / np.maximum(conc, 1e-9), 0.0)[None].astype(
+                np.float32
+            )
+        fits.append(r)
         peds = fmt.PedSpawns(
             t.i, t.j, np.asarray(xy_, np.float32).reshape(-1, 2), r, np.asarray(kind_, np.uint8)
         )
