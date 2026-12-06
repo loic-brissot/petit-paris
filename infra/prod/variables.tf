@@ -3,10 +3,14 @@ variable "region" {
   default = "eu-west-3"
 }
 
-variable "github_repository" {
-  description = "owner/name of the GitHub repository whose main branch may deploy."
+variable "github_oidc_sub_prefix" {
+  description = <<-EOT
+    GitHub OIDC `sub` prefix of the repository allowed to deploy. GitHub issues immutable subjects
+    (owner@id/repo@id), which survive renames and can't be claimed by a re-created repo. Read it with:
+    gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix
+  EOT
   type        = string
-  default     = "loic-brissot/petit-paris"
+  default     = "repo:loic-brissot@44769626/petit-paris@1485384806"
 }
 
 variable "budget_email" {
