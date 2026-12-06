@@ -1067,10 +1067,36 @@ export interface SynthBuild {
   }[];
 }
 
+/** Concatenate meshes of one group (LOD2: a supertile's tiles in one draw call). */
+function mergeMeshes(name: MeshData["name"], parts: MeshData[]): MeshData {
+  const out: MeshData = {
+    name,
+    position: [],
+    normal: [],
+    color: [],
+    index: [],
+  };
+  for (const m of parts) {
+    const base = out.position.length / 3;
+    out.position.push(...m.position);
+    out.normal.push(...m.normal);
+    out.color.push(...m.color);
+    for (const i of m.index) out.index.push(base + i);
+  }
+  return out;
+}
+
+const supertileOf = (tile: string): string => {
+  const [i, j] = tile.split("_").map(Number) as [number, number];
+  return `${Math.floor(i / 4)}_${Math.floor(j / 4)}`;
+};
+
 export function synthBuild(
   days: string[],
   fetched: string,
   dayStart: (d: string) => number,
+  /** A hero landmark GLB (the fixture's), placed on a park block. */
+  landmarkGlb?: Uint8Array,
 ): SynthBuild {
   const build = `${fetched}T05-00Z-5e7d000`;
   const files = new Map<string, Uint8Array | string>();
@@ -1081,6 +1107,8 @@ export function synthBuild(
     string,
     { buildings: string[]; ground: string; bytes: number }
   > = {};
+  // LOD2 inputs per supertile: the tiles' LOD1 buildings, ground and water (no trees).
+  const lod2In = new Map<string, MeshData[]>();
   for (const tile of tiles) {
     const [ti, tj] = tile.split("_").map(Number) as [number, number];
     const mine = all.filter((b) => b.tile === tile && !b.park);
@@ -1092,7 +1120,13 @@ export function synthBuild(
     }
     const lod0 = writeGlb([l0.mesh()], tile, "lod0");
     const lod1 = writeGlb([l1.mesh()], tile, "lod1");
-    const ground = writeGlb(groundTile(ti, tj, all), tile, "ground");
+    const groundMeshes = groundTile(ti, tj, all);
+    const ground = writeGlb(groundMeshes, tile, "ground");
+    const sid = supertileOf(tile);
+    if (!lod2In.has(sid)) lod2In.set(sid, []);
+    lod2In
+      .get(sid)!
+      .push(l1.mesh(), ...groundMeshes.filter((m) => m.name !== "trees"));
     files.set(`tiles/${tile}/lod0.glb`, lod0);
     files.set(`tiles/${tile}/lod1.glb`, lod1);
     files.set(`tiles/${tile}/ground.glb`, ground);
@@ -1105,6 +1139,41 @@ export function synthBuild(
       files.delete(`tiles/${tile}/lod0.glb`);
       files.delete(`tiles/${tile}/lod1.glb`);
       tileEntries[tile]!.bytes = ground.length;
+    }
+  }
+  const supertiles: Record<string, { lod2: string; bytes: number }> = {};
+  for (const [sid, meshes] of lod2In) {
+    const glb = writeGlb(
+      (["buildings", "ground", "water"] as const).map((n) =>
+        mergeMeshes(
+          n,
+          meshes.filter((m) => m.name === n),
+        ),
+      ),
+      sid,
+      "lod2",
+    );
+    files.set(`supertiles/${sid}/lod2.glb`, glb);
+    supertiles[sid] = { lod2: "lod2.glb", bytes: glb.length };
+  }
+  const landmarks: object[] = [];
+  if (landmarkGlb) {
+    const park = all
+      .filter((b) => b.park)
+      .sort((a, b) => Math.hypot(a.cx, a.cy) - Math.hypot(b.cx, b.cy))[0];
+    if (park) {
+      files.set("landmarks/tour-saint-jacques.glb", landmarkGlb);
+      landmarks.push({
+        id: "tour-saint-jacques",
+        name: "Tour Saint-Jacques",
+        glb: "landmarks/tour-saint-jacques.glb",
+        footprint: null,
+        x: Math.round(park.cx * 100) / 100,
+        y: Math.round(park.cy * 100) / 100,
+        z: 0,
+        yaw: 0.25,
+        scale: 1,
+      });
     }
   }
   const tr = transit(days, dayStart);
@@ -1128,9 +1197,15 @@ export function synthBuild(
     schema: 2,
     layer: "world",
     build,
-    area: { name: "synth", tiles },
+    area: {
+      name: "synth",
+      tiles,
+      bounds: [BBOX.x0, BBOX.y0, BBOX.x1, BBOX.y1],
+    },
     sources,
     tiles: tileEntries,
+    supertiles,
+    landmarks,
     movers: {
       modes: ["car", "bike", "walk"],
       routes: "movers/{mode}/{tile}.bin",

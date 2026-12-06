@@ -36,7 +36,12 @@ function getSynth(): SynthBuild {
   if (!synth || synthDay !== today) {
     const t0 = performance.now();
     const days = [-1, 0, 1, 2].map((d) => addDays(today, d));
-    synth = synthBuild(days, today, serviceDayStart);
+    synth = synthBuild(
+      days,
+      today,
+      serviceDayStart,
+      readFileSync(join(FIXTURES, "landmarks/tour-saint-jacques.glb")),
+    );
     synthDay = today;
     console.log(
       `[synth] build ${synth.build}: ${synth.files.size} files in ${Math.round(performance.now() - t0)} ms`,
