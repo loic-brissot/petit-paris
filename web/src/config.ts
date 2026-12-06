@@ -61,6 +61,8 @@ export const config = {
   perf: params.has("perf"),
   quality: params.get("quality") as "low" | "medium" | "high" | null,
   lang: params.get("lang"),
+  /** Weather override: clear, cloudy, rain, snow, fog, storm. */
+  weather: params.get("weather"),
   debug: new Set((params.get("debug") ?? "").split(",").filter(Boolean)),
 };
 

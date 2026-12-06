@@ -3,7 +3,8 @@
 import type { MeshLambertMaterial } from "three";
 import { config } from "./config";
 import { SimClock } from "./core/clock";
-import { loadBuild } from "./data/source";
+import { moverRoutesPath, parseWeather, readMoverRoutes } from "./data/formats";
+import { type Build, fetchBin, fetchJson, loadBuild } from "./data/source";
 import { TileStreamer } from "./data/tiles";
 import { pickLang, t } from "./i18n";
 import {
@@ -16,6 +17,7 @@ import {
 } from "./render/quality";
 import { setXray, tileMaterial } from "./render/materials";
 import { TransitLayer } from "./render/transit";
+import { OVERRIDES, Sky, weatherLook } from "./render/sky";
 import { VelibLayer } from "./render/velib";
 import { Movers } from "./render/movers";
 import { World } from "./render/world";
@@ -110,6 +112,23 @@ async function boot(): Promise<void> {
     toggleXray(xrayButton.getAttribute("aria-pressed") !== "true");
   if (config.debug.has("xray")) toggleXray(true);
 
+  // Day / night from the sun at the sim time; weather from the live feed (or ?weather=).
+  const sky = new Sky(world);
+  world.onFrame.add(() => sky.update(clock.now()));
+  const forced = config.weather ? OVERRIDES[config.weather] : undefined;
+  if (forced) sky.weather = forced;
+  else {
+    const poll = () =>
+      liveJson(build, "live/weather/latest.json")
+        .then((j) => (sky.weather = weatherLook(parseWeather(j))))
+        .catch((e) => console.warn("[weather]", e));
+    void poll();
+    setInterval(poll, 5 * 60_000);
+  }
+  streetLights(build)
+    .then((p) => sky.setLamps(p))
+    .catch((e) => console.warn("[lights]", e));
+
   Object.assign(window, {
     petitParis: {
       world,
@@ -119,6 +138,7 @@ async function boot(): Promise<void> {
       movers,
       transit,
       velib,
+      sky,
       toggleXray,
     },
   });
@@ -165,6 +185,51 @@ async function boot(): Promise<void> {
     };
     world.onFrame.add(sample);
   }
+}
+
+/** A live file from the live root, else the demo samples. */
+async function liveJson(build: Build, path: string): Promise<unknown> {
+  try {
+    return await fetchJson(build.liveRoot + path, "no-cache");
+  } catch (e) {
+    if (!build.liveFallback) throw e;
+    return fetchJson(build.liveFallback + path, "no-cache");
+  }
+}
+
+/** Street-light points: car-route vertices resampled every ~32 m, one per 24 m cell. */
+async function streetLights(build: Build): Promise<Float32Array> {
+  const m = build.manifest;
+  if (!m.movers.modes.includes("car")) return new Float32Array(0);
+  const files = await Promise.all(
+    m.area.tiles.map((tile) =>
+      fetchBin(build.root + moverRoutesPath(m, "car", tile))
+        .then(readMoverRoutes)
+        .catch(() => null),
+    ),
+  );
+  const seen = new Set<string>();
+  const out: number[] = [];
+  const add = (x: number, y: number) => {
+    const key = `${Math.round(x / 24)},${Math.round(y / 24)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(x, y);
+  };
+  for (const r of files) {
+    if (!r) continue;
+    for (let k = 0; k < r.count; k++) {
+      for (let v = r.vertexOffset[k]!; v + 1 < r.vertexOffset[k + 1]!; v++) {
+        const x0 = r.xy[2 * v]!;
+        const y0 = r.xy[2 * v + 1]!;
+        const dx = r.xy[2 * v + 2]! - x0;
+        const dy = r.xy[2 * v + 3]! - y0;
+        const n = Math.max(1, Math.round(Math.hypot(dx, dy) / 32));
+        for (let s = 0; s < n; s++) add(x0 + (dx * s) / n, y0 + (dy * s) / n);
+      }
+    }
+  }
+  return new Float32Array(out);
 }
 
 function velibAge(fetched: unknown): string {
