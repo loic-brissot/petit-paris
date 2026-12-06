@@ -383,6 +383,25 @@ body {
   background: var(--ink);
   color: var(--paper);
 }
+.keys {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 4px 12px;
+  font-size: 0.9rem;
+}
+.keys kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 1px 6px;
+  text-align: center;
+  font: inherit;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
 .sources {
   margin: 0;
   padding-left: 18px;

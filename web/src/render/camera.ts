@@ -3,7 +3,7 @@
 //
 // Mouse: left-drag pans (grab the ground), right/middle-drag or shift/ctrl+left rotates, wheel zooms
 // towards the cursor. Touch: one finger pans, two fingers pinch-zoom, twist rotates, and move
-// vertically together to tilt. Keyboard: arrows/WASD pan, +/- zoom, Q/E rotate, R/F tilt.
+// vertically together to tilt. Keyboard (physical keys, so ZQSD on AZERTY): arrows/WASD pan, +/- zoom, Q/E rotate, R/F tilt.
 
 import {
   MathUtils,
@@ -35,6 +35,33 @@ export interface RigState {
   yaw: number;
   pitch: number;
   width: number;
+}
+
+/**
+ * Camera input from the held keys. Letters are matched on `KeyboardEvent.code` (the physical key), so
+ * WASD / QE / RF mean the same keys on QWERTY and AZERTY (ZQSD, AE, RF). Zoom matches the typed
+ * character (`key:+`), since +/- sit in different places per layout.
+ */
+export function readKeys(k: ReadonlySet<string>): {
+  fw: number;
+  rt: number;
+  zm: number;
+  rot: number;
+  tilt: number;
+} {
+  const any = (...names: string[]) => names.some((n) => k.has(n));
+  const axis = (pos: string[], neg: string[]) =>
+    (any(...pos) ? 1 : 0) - (any(...neg) ? 1 : 0);
+  return {
+    fw: axis(["ArrowUp", "KeyW"], ["ArrowDown", "KeyS"]),
+    rt: axis(["ArrowRight", "KeyD"], ["ArrowLeft", "KeyA"]),
+    zm: axis(
+      ["key:-", "key:_", "NumpadSubtract"],
+      ["key:+", "key:=", "NumpadAdd"],
+    ),
+    rot: axis(["KeyE"], ["KeyQ"]),
+    tilt: axis(["KeyR"], ["KeyF"]),
+  };
 }
 
 export class CameraRig {
@@ -77,11 +104,13 @@ export class CameraRig {
     el.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("keydown", (e) => {
       if ((e.target as HTMLElement).closest?.("input, button, select")) return;
-      this.keys.add(e.key.toLowerCase());
+      this.keys.add(e.code);
+      this.keys.add(`key:${e.key}`);
     });
-    window.addEventListener("keyup", (e) =>
-      this.keys.delete(e.key.toLowerCase()),
-    );
+    window.addEventListener("keyup", (e) => {
+      this.keys.delete(e.code);
+      this.keys.delete(`key:${e.key}`);
+    });
     window.addEventListener("blur", () => this.keys.clear());
     el.style.touchAction = "none";
   }
@@ -356,16 +385,7 @@ export class CameraRig {
     const pan = this.width * 0.6 * dt;
     const f = new Vector3(Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const r = new Vector3(Math.cos(this.yaw), 0, Math.sin(this.yaw));
-    const fw =
-      (k.has("arrowup") || k.has("w") ? 1 : 0) -
-      (k.has("arrowdown") || k.has("s") ? 1 : 0);
-    const rt =
-      (k.has("arrowright") || k.has("d") ? 1 : 0) -
-      (k.has("arrowleft") || k.has("a") ? 1 : 0);
-    const zm =
-      (k.has("-") || k.has("_") ? 1 : 0) - (k.has("+") || k.has("=") ? 1 : 0);
-    const rot = (k.has("e") ? 1 : 0) - (k.has("q") ? 1 : 0);
-    const tilt = (k.has("r") ? 1 : 0) - (k.has("f") ? 1 : 0);
+    const { fw, rt, zm, rot, tilt } = readKeys(k);
     if (!(fw || rt || zm || rot || tilt)) return;
     this.interacted(Boolean(fw || rt));
     this.target.addScaledVector(f, fw * pan).addScaledVector(r, rt * pan);
