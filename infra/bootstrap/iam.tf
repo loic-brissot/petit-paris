@@ -43,6 +43,13 @@ data "aws_iam_policy_document" "boundary" {
       values   = ["ssm.${var.region}.amazonaws.com"]
     }
   }
+
+  # EventBridge Scheduler roles invoke the feed Lambdas.
+  statement {
+    sid       = "InvokeProjectFunctions"
+    actions   = ["lambda:InvokeFunction"]
+    resources = ["arn:${local.partition}:lambda:${var.region}:${local.account_id}:function:petit-paris-*"]
+  }
 }
 
 resource "aws_iam_policy" "boundary" {

@@ -25,5 +25,6 @@ AWS_PROFILE=personal-admin terraform init -backend-config=backend.hcl
 AWS_PROFILE=personal-admin terraform apply
 ```
 
-Widen the `petit-paris` role here (and only here) when a milestone needs new services,
-e.g. Lambda, EventBridge Scheduler and CloudWatch Logs in M1.
+Widen the `petit-paris` role here (and only here) when a milestone needs new services. Keep each
+widening in its own file and inline policy, e.g. `feeds.tf` (M1 live feeds: Lambda, EventBridge
+Scheduler, CloudWatch Logs and alarms, SNS, all scoped to `petit-paris-*`).
