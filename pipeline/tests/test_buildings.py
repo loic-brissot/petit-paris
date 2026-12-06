@@ -10,7 +10,7 @@ from petit_paris import landmarks
 from petit_paris.bake import buildings as bld
 from petit_paris.bake import gltf, mesh, tiles
 from petit_paris.formats import glb
-from petit_paris.geo import CITY_ORIGIN, wgs84_to_l93
+from petit_paris.geo import CITY_ORIGIN, tile_of, wgs84_to_l93
 
 X0, Y0 = 651_000.0, 6_862_000.0  # tile 1302_13724
 TILE = "1302_13724"
@@ -257,3 +257,49 @@ def test_hero_overrides_replace_the_footprint_extrusion():
         gold = np.round(bld.HERO_MATERIALS["gold"] * 255).astype(np.uint8)
         k = (col[:, :3] == gold).all(axis=1)
         assert k.any() and np.isclose(pos[k, 2].max(), 14.5)
+
+
+# Real heights (m), within 10 %: the overview reads a hero by its silhouette and height.
+HERO_HEIGHTS = {
+    "tour-saint-jacques": 54, "pyramide-du-louvre": 21.6, "canopee-des-halles": 14.5,
+    "arc-de-triomphe": 50, "dome-des-invalides": 107, "pantheon": 83, "tour-montparnasse": 210,
+    "opera-garnier": 56, "centre-pompidou": 45.5, "philharmonie-de-paris": 52, "tours-duo": 180,
+}  # fmt: skip
+
+
+def _hero_pieces(h: landmarks.Hero):
+    if h.is_point:
+        return h.point_pieces()
+    x, y = wgs84_to_l93(*h.lonlat)
+    x, y = x - CITY_ORIGIN[0], y - CITY_ORIGIN[1]
+    return h.build(box(x - 30, y - 30, x + 30, y + 30))
+
+
+def test_every_hero_builds_at_its_height_with_known_materials():
+    assert {h.key for h in landmarks.HEROES} == set(HERO_HEIGHTS)
+    for h in landmarks.HEROES:
+        pieces = [(t, m) for t, m in _hero_pieces(h) if len(t)]
+        assert pieces, h.key
+        for t, m in pieces:
+            assert m in bld.HERO_MATERIALS, (h.key, m)
+            assert t.shape[1:] == (3, 3) and np.isfinite(t).all(), h.key
+        top = max(float(t[..., 2].max()) for t, _ in pieces)
+        assert abs(top - HERO_HEIGHTS[h.key]) <= 0.1 * HERO_HEIGHTS[h.key], (h.key, top)
+
+
+def test_landmarks_go_to_their_own_group_and_point_heroes_to_their_tile():
+    b = _gdf([
+        {"geometry": _box(0, 0, 10, 10), "height": 15.0},
+        {"geometry": _box(40, 0, 12, 30), "height": 15.0, "h_max": 30.0, "tissu": "ER"},
+    ])  # fmt: skip
+    for lod in (bld.lod0, bld.lod1):
+        lm = mesh.MeshBuilder()
+        a = lod(b, landmarks_mb=lm).arrays()
+        assert np.isclose(a["position"][:, 2].max(), 15.0)  # the landmark is not in `buildings`
+        assert np.isclose(lm.arrays()["position"][:, 2].max(), 30.0)
+    arc = next(h for h in landmarks.POINT_HEROES if h.key == "arc-de-triomphe")
+    tile = tile_of(*arc.l93()).id
+    assert arc in landmarks.point_heroes_in([tile])
+    assert arc not in landmarks.point_heroes_in([TILE])
+    lm = bld.add_point_heroes(mesh.MeshBuilder(), [arc])
+    assert np.isclose(lm.arrays()["position"][:, 2].max(), 50.0)

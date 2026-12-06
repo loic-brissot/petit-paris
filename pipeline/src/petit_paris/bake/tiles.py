@@ -11,12 +11,14 @@ from dataclasses import dataclass
 
 import geopandas as gpd
 
+from .. import landmarks
 from ..formats import glb
 from ..geo import Tile
 from . import BakeContext
 from . import buildings as bld
 from .gltf import build_glb, pack_many
 from .ground import bake_ground as ground_meshes
+from .mesh import MeshBuilder
 
 log = logging.getLogger(__name__)
 
@@ -66,14 +68,16 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
         parts = None
         log.warning("no osm_parts.parquet: landmarks have no 3D parts (rerun ingest osm)")
     by_tile = {t: g for t, g in b.groupby("tile", sort=False)}
-    todo = [t for t in ctx.area.tile_ids if t in by_tile]
-    meshes = parallel_map(_building_meshes, todo, {"by_tile": by_tile, "parts": parts})
+    points = {t: landmarks.point_heroes_in([t]) for t in ctx.area.tile_ids}
+    todo = [t for t in ctx.area.tile_ids if t in by_tile or points[t]]
+    shared = {"by_tile": by_tile, "parts": parts, "points": points, "empty": b.iloc[:0]}
+    meshes = parallel_map(_building_meshes, todo, shared)
     raw: dict = {}
     tris: dict = {}
     for tile, kinds in zip(todo, meshes, strict=True):
-        for kind, (arrays, n) in kinds.items():
+        for kind, (groups, n) in kinds.items():
             path = ctx.out / "tiles" / tile / f"{kind}.glb"
-            raw[path] = build_glb(tile, kind, {"buildings": arrays})
+            raw[path] = build_glb(tile, kind, groups)
             tris[path] = (tile, kind, n)
     stats: dict[str, list[TileStats]] = {t: [] for t in ctx.area.tile_ids}
     for path, data in pack_many(raw).items():
@@ -96,10 +100,17 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
 
 
 def _building_meshes(tile: str) -> dict:
-    t, parts = _SHARED["by_tile"][tile], _SHARED["parts"]
+    """lod0/lod1 groups of one tile: `buildings`, `landmarks` (Édifices remarquables, heroes)."""
+    t = _SHARED["by_tile"].get(tile, _SHARED["empty"])
+    parts, points = _SHARED["parts"], _SHARED["points"][tile]
     out = {}
-    for kind, mb in (("lod0", bld.lod0(t, parts=parts)), ("lod1", bld.lod1(t, parts=parts))):
-        out[kind] = (mb.arrays(), mb.triangles)
+    for kind, fn in (("lod0", bld.lod0), ("lod1", bld.lod1)):
+        lm = bld.add_point_heroes(MeshBuilder(), points)
+        mb = fn(t, parts=parts, landmarks_mb=lm) if len(t) else MeshBuilder()
+        out[kind] = (
+            {"buildings": mb.arrays(), "landmarks": lm.arrays()},
+            mb.triangles + lm.triangles,
+        )
     return out
 
 
