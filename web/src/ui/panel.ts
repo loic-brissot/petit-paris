@@ -3,6 +3,14 @@
 import { type Lang, SOURCES, t } from "../i18n";
 import type { QualityChoice } from "../render/quality";
 import { h } from "./dom";
+import {
+  CAMERA_KEYS,
+  type KbLayout,
+  labelFor,
+  loadLayout,
+  saveLayout,
+  systemLabels,
+} from "./keyboard";
 
 const CHOICES: QualityChoice[] = ["auto", "low", "medium", "high"];
 
@@ -10,6 +18,9 @@ export class InfoPanel {
   readonly el: HTMLDialogElement;
   onQuality: ((c: QualityChoice) => void) | null = null;
   onLang: ((l: Lang) => void) | null = null;
+  private layout: KbLayout;
+  /** Real key labels from the browser (Chromium); otherwise the QWERTY/AZERTY toggle decides. */
+  private sysLabel: ((code: string) => string) | undefined;
 
   constructor(
     private lang: Lang,
@@ -19,6 +30,11 @@ export class InfoPanel {
     this.el.addEventListener("click", (e) => {
       // Click on the backdrop closes.
       if (e.target === this.el) this.el.close();
+    });
+    this.layout = loadLayout(lang);
+    void systemLabels().then((f) => {
+      this.sysLabel = f;
+      this.render();
     });
     this.render();
   }
@@ -30,6 +46,7 @@ export class InfoPanel {
 
   setLang(lang: Lang): void {
     this.lang = lang;
+    this.layout = loadLayout(lang);
     this.render();
   }
 
@@ -96,6 +113,47 @@ export class InfoPanel {
         ),
       );
     }
+    const keys = h("ul", { class: "keys" });
+    for (const k of CAMERA_KEYS) {
+      keys.append(
+        h(
+          "li",
+          {},
+          h(
+            "kbd",
+            {},
+            this.sysLabel?.(k.code) ?? labelFor(k.code, this.layout),
+          ),
+          ` ${t(L, k.action)}`,
+        ),
+      );
+    }
+    keys.append(h("li", {}, t(L, "kbZoom")));
+    const layouts = this.sysLabel
+      ? null
+      : h("div", {
+          class: "seg",
+          role: "radiogroup",
+          "aria-label": t(L, "kbLayout"),
+        });
+    for (const l of ["qwerty", "azerty"] as const) {
+      layouts?.append(
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": String(l === this.layout),
+            onclick: () => {
+              this.layout = l;
+              saveLayout(l);
+              this.render();
+            },
+          },
+          l.toUpperCase(),
+        ),
+      );
+    }
     const list = h("ul", { class: "sources" });
     for (const s of SOURCES) {
       list.append(
@@ -115,6 +173,9 @@ export class InfoPanel {
       quality,
       h("h3", {}, "Langue · Language"),
       langs,
+      h("h3", {}, t(L, "kbTitle")),
+      keys,
+      ...(layouts ? [layouts] : []),
       h("h3", {}, t(L, "sourcesTitle")),
       list,
       h(
