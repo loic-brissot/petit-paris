@@ -44,6 +44,20 @@ data "aws_iam_policy_document" "boundary" {
     }
   }
 
+  # Kill switch (M2 L4): the guard reads CloudFront egress and emails the alert topic.
+  # GetMetricData has no resource-level permissions.
+  statement {
+    sid       = "ReadMetrics"
+    actions   = ["cloudwatch:GetMetricData"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "PublishProjectTopics"
+    actions   = ["sns:Publish"]
+    resources = ["arn:${local.partition}:sns:${var.region}:${local.account_id}:petit-paris-*"]
+  }
+
   # EventBridge Scheduler roles invoke the feed Lambdas.
   statement {
     sid       = "InvokeProjectFunctions"
