@@ -48,4 +48,10 @@
     <tag k="roof:height" v="4,5"/>
     <tag k="building:levels" v="3-4"/>
   </way>
+  <way id="104" version="1">
+    <nd ref="12"/><nd ref="13"/><nd ref="14"/><nd ref="15"/><nd ref="12"/>
+    <tag k="historic" v="monument"/>
+    <tag k="name" v="Tour test"/>
+    <tag k="wikidata" v="Q1"/>
+  </way>
 </osm>

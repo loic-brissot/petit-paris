@@ -115,6 +115,8 @@ def test_read_osm():
     assert len(layers["parts"]) == 1 and part["osm_id"] == 103
     assert (part["height"], part["min_height"], part["roof_height"]) == (73.0, 69.0, 4.5)
     assert part["roof_shape"] == "pyramidal" and np.isnan(part["levels"])
+    named = layers["named"]
+    assert list(named["name"]) == ["Tour test"] and list(named["wikidata"]) == ["Q1"]
 
 
 # --- GTFS ----------------------------------------------------------------------------------------

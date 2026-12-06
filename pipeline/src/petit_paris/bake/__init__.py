@@ -77,9 +77,9 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings", "ground", "supertiles", "transit", "movers", "velib")
+STAGES = ("buildings", "ground", "supertiles", "transit", "movers", "velib", "search")
 LAYER_STAGES = {
-    "world": ("buildings", "ground", "supertiles", "movers", "velib"),
+    "world": ("buildings", "ground", "supertiles", "movers", "velib", "search"),
     "transit": ("transit",),
 }
 
@@ -139,10 +139,17 @@ def _velib(ctx: BakeContext, day: date | None) -> None:
     bake_velib(ctx, gpd.read_parquet(ctx.work / "osm_roads.parquet"))
 
 
+def _search(ctx: BakeContext, day: date | None) -> None:
+    from .search import bake_search
+
+    bake_search(ctx)
+
+
 _STAGE_FNS = {
     "buildings": _buildings,
     "ground": _ground,
     "supertiles": _supertiles,
+    "search": _search,
     "transit": _transit,
     "movers": _movers,
     "velib": _velib,
