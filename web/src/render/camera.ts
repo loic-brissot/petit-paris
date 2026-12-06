@@ -45,8 +45,8 @@ export class CameraRig {
   pitch = 45; // degrees above the horizon
   width = 1800; // metres across the view at the target
   bounds: Bounds = { minX: -2000, maxX: 2000, minZ: -2000, maxZ: 2000 };
-  /** Called on any user interaction (e.g. to stop following). */
-  onUserInput: (() => void) | null = null;
+  /** Called on any user interaction; `pan` is false for a zoom alone (following survives zooms). */
+  onUserInput: ((pan: boolean) => void) | null = null;
   /** Set while following a mover: the rig eases its target there each frame. */
   follow: (() => Vector3 | null) | null = null;
 
@@ -227,9 +227,9 @@ export class CameraRig {
     return this.ray.ray.intersectPlane(GROUND, out);
   }
 
-  private interacted(): void {
+  private interacted(pan = true): void {
     this.fly = null;
-    this.onUserInput?.();
+    this.onUserInput?.(pan);
   }
 
   private onDown = (e: PointerEvent): void => {
@@ -276,7 +276,7 @@ export class CameraRig {
     const now = performance.now();
     const dt = Math.max(1, now - this.lastMove) / 1000;
     this.lastMove = now;
-    this.interacted();
+    this.interacted(this.pointers.size === 1);
     const pts = [...this.pointers.values()];
     if (pts.length === 1) {
       if (this.grab) {
@@ -336,7 +336,7 @@ export class CameraRig {
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    this.interacted();
+    this.interacted(false);
     const k = e.deltaMode === 1 ? 0.05 : 0.0015;
     const before = this.groundAt(e.clientX, e.clientY);
     this.width *= Math.exp(e.deltaY * k);
@@ -367,7 +367,7 @@ export class CameraRig {
     const rot = (k.has("e") ? 1 : 0) - (k.has("q") ? 1 : 0);
     const tilt = (k.has("r") ? 1 : 0) - (k.has("f") ? 1 : 0);
     if (!(fw || rt || zm || rot || tilt)) return;
-    this.interacted();
+    this.interacted(Boolean(fw || rt));
     this.target.addScaledVector(f, fw * pan).addScaledVector(r, rt * pan);
     this.width *= Math.exp(zm * 1.2 * dt);
     this.yaw += rot * 1.2 * dt;
