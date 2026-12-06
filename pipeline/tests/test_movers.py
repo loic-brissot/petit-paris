@@ -278,3 +278,81 @@ def test_density_ratio_cars_bikes_walkers(tmp_path, monkeypatch):
         dur[w.origin[k]] += _lengths(w)[k] / w.speed[k] / 3600 / np.bincount(w.origin)[w.origin[k]]
     on_screen = (p.rate * dur[:, None, None]).sum(axis=0)
     assert np.allclose(on_screen, 10.0 * D[:, i], rtol=2e-3, atol=2e-3)
+
+
+def _dense_calibrate(route_edges, counters, targets, prior, iterations=100, damping=0.7):
+    """The M1 (dense) IPF, kept as the reference for the sparse one."""
+    ids = [c for c in counters if c in targets and targets[c] > 0]
+    use = [[k for k, es in enumerate(route_edges) if es & set(counters[c])] for c in ids]
+    keep = [i for i, u in enumerate(use) if u]
+    ids, use = [ids[i] for i in keep], [use[i] for i in keep]
+    x = prior.astype(float).copy()
+    tgt = np.array([targets[c] for c in ids])
+    for _ in range(iterations):
+        model = np.array([x[u].sum() for u in use])
+        ratio = tgt / np.maximum(model, 1e-9)
+        logr, cnt = np.zeros(len(x)), np.zeros(len(x))
+        for u, r in zip(use, np.log(ratio), strict=True):
+            logr[u] += r
+            cnt[u] += 1
+        x *= np.exp(
+            damping * np.where(cnt > 0, logr / np.maximum(cnt, 1), np.median(np.log(ratio)))
+        )
+    model = np.array([x[u].sum() for u in use])
+    return x, float(np.median(np.abs(np.log(model / tgt))))
+
+
+def test_sparse_calibration_matches_the_dense_one():
+    rng = np.random.default_rng(3)
+    route_edges = [
+        set(rng.choice(400, rng.integers(3, 30), replace=False).tolist()) for _ in range(300)
+    ]
+    # Overlapping counters (an edge in two counters), and one no route crosses.
+    counters = {f"c{k}": rng.choice(400, 3, replace=False).tolist() for k in range(80)}
+    counters["empty"] = [10_000]
+    targets = {c: float(rng.uniform(5, 500)) for c in counters}
+    prior = rng.uniform(1, 10, len(route_edges))
+    x0, e0 = _dense_calibrate(route_edges, counters, targets, prior)
+    x1, e1 = movers.calibrate(route_edges, counters, targets, prior)
+    assert np.allclose(x0, x1, rtol=1e-9) and np.isclose(e0, e1)
+    f = movers.calibrate_fit(route_edges, counters, targets, prior)
+    assert f.stats["counters_used"] == 80 and f.stats["method"] == "ipf"
+
+
+def test_district_scaling_recovers_per_district_factors():
+    """Each district's routes are off by one factor: district scaling fixes it exactly."""
+    rng = np.random.default_rng(5)
+    n = 200
+    district = np.array(["a" if k < 100 else "b" for k in range(n)])
+    # Disjoint edge sets per district, so counters see one district each.
+    route_edges = [
+        set((rng.choice(50, 5, replace=False) + (0 if d == "a" else 50)).tolist()) for d in district
+    ]
+    x_true = np.where(district == "a", 3.0, 0.5) * rng.uniform(1, 2, n)
+    prior = x_true / np.where(district == "a", 3.0, 0.5)
+    counters = {f"c{e}": [e] for e in range(100)}
+    targets = {
+        c: float(sum(x_true[k] for k, es in enumerate(route_edges) if es & set(e)))
+        for c, e in counters.items()
+    }
+    f = movers.district_scaling(route_edges, counters, targets, prior, district)
+    assert f.stats["method"] == "district"
+    assert f.err < 0.05
+    assert np.allclose(f.x / prior, np.where(district == "a", 3.0, 0.5), rtol=0.1)
+
+
+def test_display_density_peak_holds_on_the_busiest_tiles():
+    """City-wide, the peak is held by the `REF_TILES` busiest tiles (the slice keeps its density);
+    on an area of REF_TILES tiles or fewer it is the whole-area peak, as in M1.1."""
+    rng = np.random.default_rng(7)
+    prof = {m: np.ones((3, 24)) for m in ("car", "bike")}
+    for n in (30, 500):
+        w = rng.uniform(0, 1, n)
+        shares = {m: w / w.sum() for m in prof}
+        d = movers.display_density(shares, prof)
+        top = np.sort(d[0, :, 0])[::-1][: movers.REF_TILES].sum()
+        assert np.isclose(top, movers.CAR_PEAK)
+        if n == 30:
+            assert np.isclose(d.sum(axis=1).max(), movers.CAR_PEAK)
+        else:
+            assert d.sum(axis=1).max() > 3 * movers.CAR_PEAK
