@@ -87,6 +87,13 @@ Landed in `docs/formats.md` (the spec), with fixtures and Python + TS readers:
 - **P10 Movers city-wide:** the city graph, every counter, IPF calibration at scale, ZTL and access
   rules (M1.1 F4), the 1 : 2 : 10 rule, and Vélib' placement for all 1 525 stations. Check that
   calibration error stays as good as the slice's.
+  - As built: IPF is sparse (counter × route pairs). If its median misfit is over |log| 0.35 it
+    falls back to per-district scaling (district = the origin tile's 2 km supertile, about an
+    arrondissement), whichever fits better. The M1.1 peak of 700 cars is held by the 30 busiest
+    tiles (the slice's size), so the per-tile density stays the slice's and the client's caps bound
+    the rest. 90 car and 60 bike routes per tile (was 120 / 80), simplified at 1.5 m, to fit §3.
+  - Vélib' placement covers the stations inside the bake bbox (Paris + 1 km), the only area with
+    streets; the client shows the same set.
 - **P11 Landmarks city-wide:** the hero list (§2) and OSM parts for all `Édifice remarquable`.
   Any heroes that need hand-modelled GLBs are listed in the PR.
 - **P12 Search index:** stations, Vélib', landmarks, OSM street names (one point per street, plus
