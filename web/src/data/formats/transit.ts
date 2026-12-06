@@ -87,23 +87,38 @@ export interface Shapes {
   route: Uint16Array;
   xyz: Float32Array;
   dist: Float32Array;
+  /** Track bed of the segment starting at each vertex (`BED_*`); `null` when the file has none. */
+  bed: Uint8Array | null;
   ids: string[];
 }
 
+/** Header flag: `shapes.bin` carries the `bed` section. */
+export const SHAPES_FLAG_BED = 0x1;
+export const BED_PAVED = 0;
+export const BED_GRASS = 1;
+
 export function readShapes(input: BinInput): Shapes {
-  const r = new BinReader(input, "PPSH", 2);
+  const r = new BinReader(input, "PPSH", 2, SHAPES_FLAG_BED);
   const n = r.u32(0);
   const v = r.u32(1);
+  const vertexOffset = r.offsets(n, v);
+  const route = r.u16Array(n);
+  const xyz = r.f32Array(3 * v);
+  const dist = r.f32Array(v);
+  const bed = r.flags & SHAPES_FLAG_BED ? r.u8Array(v) : null;
   const shapes: Shapes = {
     count: n,
-    vertexOffset: r.offsets(n, v),
-    route: r.u16Array(n),
-    xyz: r.f32Array(3 * v),
-    dist: r.f32Array(v),
+    vertexOffset,
+    route,
+    xyz,
+    dist,
+    bed,
     ids: r.strings(),
   };
   r.end();
   if (shapes.ids.length !== n) throw fail("shapes.bin", "ids count mismatch");
+  if (bed?.some((b) => b > BED_GRASS))
+    throw fail("shapes.bin", `bed values in {${BED_PAVED}, ${BED_GRASS}}`);
   return shapes;
 }
 

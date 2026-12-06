@@ -99,12 +99,17 @@ assert all(s["modes"] == transit.station_modes(ROUTES, s) for s in STATIONS)
 
 def _shapes() -> transit.Shapes:
     return transit.Shapes.from_lists(
-        ids=["IDFM:shape-1a", "IDFM:shape-Bn"],
-        route=[0, 1],
+        ids=["IDFM:shape-1a", "IDFM:shape-Bn", "IDFM:shape-T3a"],
+        route=[0, 1, 2],
         xyz=[
             np.array([[-200, 100, 0], [-200, 350, -12], [100, 350, -12]]),
             np.array([[-310.75, -105, -25], [-180.25, 245.5, -25]]),
+            # Tram: surface only; paved, then grass, then paved again.
+            np.array(
+                [[-4900, -3150, 0], [-4810.5, -3120, 0], [-4700, -3100, 0], [-4600, -3100, 0]]
+            ),
         ],
+        bed=[np.zeros(3), np.zeros(2), np.array([0, 1, 0, 0])],
     )
 
 
@@ -163,6 +168,7 @@ def _expect_shapes(s: transit.Shapes) -> dict[str, Any]:
         "route": _intlist(s.route),
         "xyz": _f32list(s.xyz),
         "dist": _f32list(s.dist),
+        "bed": _intlist(s.bed) if s.bed is not None else None,
     }
 
 

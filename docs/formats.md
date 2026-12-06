@@ -70,7 +70,7 @@ All `.bin` files share one container layout:
   |---|---|---|
   | 0 | `u8[4]` | magic (ASCII, per format) |
   | 4 | `u16` | schema version, `1` |
-  | 6 | `u16` | flags, `0` (readers reject non-zero) |
+  | 6 | `u16` | flags, `0` unless the format defines flag bits (readers reject any bit it doesn't define) |
   | 8 | … | format-specific fields (`u32` / `i32`), listed per format |
 
   Header length is always a multiple of 4.
@@ -340,6 +340,8 @@ Header (16 bytes): magic, version, flags, then
 | 8 | `u32` | `S`, number of shapes |
 | 12 | `u32` | `V`, total vertices |
 
+Flags: bit 0 (`0x1`) = the optional `bed` section is present. No other bit is defined.
+
 Sections, in order:
 
 | Section | Type | Length | Content |
@@ -348,10 +350,17 @@ Sections, in order:
 | `route` | `u16` | `S` | Route index of the shape |
 | `xyz` | `f32` | `3V` | World `x, y, z`; `z` = depth (`0` surface, metro −12, RER −25, 80 m ramps at portals) |
 | `dist` | `f32` | `V` | Cumulative distance along the shape (3D polyline length), `0` at each shape's first vertex, non-decreasing |
+| `bed` | `u8` | `V` | Only if flag bit 0. Track bed of the segment from this vertex to the next (the last vertex of a shape repeats the previous one): `0` paved / embedded in the street, `1` grass. Other values are invalid. `0` on every metro and RER vertex |
 | `ids` | string table | `S` strings | GTFS `shape_id` |
 
 Each shape has ≥ 2 vertices. Underground = `z < 0`. Tram shapes are surface only (`z = 0`
 throughout).
+
+`bed` (informative): a tram segment is grass where the nearest OSM `railway=tram` way is tagged
+`embedded=grass`, `surface=grass` or `railway:track_ballast=grass`, or where the track lies inside an
+OSM green area (`landuse=grass`, parks, …; in Paris the grass tags are absent and the grass strips are
+mapped as areas). The bake adds a vertex wherever the bed changes. Readers without the section draw
+every tram segment paved.
 
 ### 4.4 `transit/{serviceDay}/{HH}.bin` — magic `PPTR`
 
