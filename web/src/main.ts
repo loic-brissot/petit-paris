@@ -24,6 +24,7 @@ import {
 import { BUDGETS, BudgetGovernor, mark } from "./render/budget";
 import { WIDTH_MAX } from "./render/camera";
 import { LandmarkLayer } from "./render/landmarks";
+import { EIFFEL_ID, eiffelSpot, NightLandmarks } from "./render/sparkle";
 import { setXray } from "./render/materials";
 import { TransitLayer } from "./render/transit";
 import { OVERRIDES, Sky, weatherLook } from "./render/sky";
@@ -92,7 +93,9 @@ async function boot(): Promise<void> {
   world.onFrame.add((_, now) => hash.tick(now));
   const landmarks = new LandmarkLayer();
   world.scene.add(landmarks.group);
-  landmarks.load(build).catch((e) => console.error("[landmarks]", e));
+  const landmarksReady = landmarks
+    .load(build)
+    .catch((e) => console.error("[landmarks]", e));
   world.onFrame.add((dt) => landmarks.update(dt));
   // Start fetching tiles now, not at the first animation frame (which a background tab delays).
   world.rig.update(0);
@@ -170,6 +173,24 @@ async function boot(): Promise<void> {
   // Day / night from the sun at the sim time; weather from the live feed (or ?weather=).
   const sky = new Sky(world);
   world.onFrame.add(() => sky.update(clock.now()));
+  // Night landmarks: floodlights, and the Eiffel Tower sparkle on its hero model, or on its spot
+  // when that is inside the area (OSM parts in the tiles); `?debug=sparkle` puts it on any landmark.
+  const night = new NightLandmarks(world);
+  const mb = build.manifest.area.bounds;
+  const [ex, ey] = eiffelSpot();
+  night.enabled = mb
+    ? ex >= mb[0] && ex <= mb[2] && ey >= mb[1] && ey <= mb[3]
+    : false;
+  void landmarksReady.then(() => {
+    const lm =
+      landmarks.placed.find((l) => EIFFEL_ID.test(l.id)) ??
+      (config.debug.has("sparkle") ? landmarks.placed[0] : undefined);
+    if (lm) {
+      night.place(lm);
+      night.enabled = true;
+    }
+  });
+  world.onFrame.add(() => night.update(clock.now() / 1000, sky.night));
   const forced = config.weather ? OVERRIDES[config.weather] : undefined;
   if (forced) sky.weather = forced;
   else {
@@ -196,6 +217,7 @@ async function boot(): Promise<void> {
       transit,
       velib,
       sky,
+      night,
       toggleXray,
     },
   });
