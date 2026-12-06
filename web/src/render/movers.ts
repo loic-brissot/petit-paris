@@ -190,7 +190,7 @@ export const LAYER_SPECS: Record<Layer, LayerSpec> = {
   ped: {
     geometry: pedGeometry,
     variants: PED.map((color) => ({ color })),
-    scale: (w) => clamp(w / 250, 1, 2),
+    scale: (w) => clamp(w / 150, 1.6, 2.6),
   },
 };
 
