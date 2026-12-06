@@ -61,6 +61,7 @@ export class TileStreamer {
   readonly group = new Group();
   private tiles: TileState[];
   private inflight = 0;
+  private lastCamera: Parameters<TileStreamer["update"]>[0] | null = null;
   private loader = createTileLoader();
   private frustum = new Frustum();
   private m = new Matrix4();
@@ -118,6 +119,7 @@ export class TileStreamer {
     projectionMatrix: Matrix4;
     matrixWorldInverse: Matrix4;
   }): void {
+    this.lastCamera = camera;
     this.frustum.setFromProjectionMatrix(
       this.m.multiplyMatrices(
         camera.projectionMatrix,
@@ -223,6 +225,9 @@ export class TileStreamer {
       this.inflight--;
       this.stats.pending--;
       this.checkReady();
+      // Start the next load right away, not on the next frame: on a throttled or background tab
+      // (≈1 fps) per-frame pumping would make the first full view take far longer than the network.
+      if (this.lastCamera) this.update(this.lastCamera);
     }
   }
 
