@@ -140,8 +140,8 @@ function pedGeometry(): BufferGeometry {
 }
 
 function trainGeometry(): BufferGeometry {
-  // Unit length along z (scaled per variant), 3.2 m wide.
-  const g = new CapsuleGeometry(1.6, 1, 2, 8)
+  // Unit length along z (scaled per variant), 5 m wide: chunkier than the 3 m tunnel tube.
+  const g = new CapsuleGeometry(2.5, 1, 2, 8)
     .rotateX(Math.PI / 2)
     .scale(1, 1, 1 / 4.2)
     .translate(0, 1.6, 0);

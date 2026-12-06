@@ -69,3 +69,42 @@ body {
   z-index: 50;
   white-space: pre;
 }
+.tools {
+  position: fixed;
+  right: 12px;
+  top: calc(12px + var(--safe-t));
+  display: flex;
+  gap: 8px;
+  z-index: 20;
+}
+.tool {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+.tool svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tool[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+.tool:focus-visible {
+  outline: 3px solid #6bb3d9;
+  outline-offset: 2px;
+}

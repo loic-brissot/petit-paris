@@ -5,12 +5,14 @@ const strings = {
     loading: "Chargement de la ville…",
     loadError: "Impossible de charger la ville. Réessayez plus tard.",
     demoData: "Données de démonstration : la ville réelle arrive bientôt.",
+    xray: "Vue souterraine (métro, RER)",
   },
   en: {
     tagline: "Paris in miniature, (almost) live.",
     loading: "Loading the city…",
     loadError: "Couldn't load the city. Please try again later.",
     demoData: "Demo data: the real city is coming soon.",
+    xray: "Underground view (metro, RER)",
   },
 } as const;
 

@@ -1,5 +1,6 @@
 // Petit Paris client entry point: wires the clock, data, renderer and UI together.
 
+import type { MeshLambertMaterial } from "three";
 import { config } from "./config";
 import { SimClock } from "./core/clock";
 import { loadBuild } from "./data/source";
@@ -13,7 +14,8 @@ import {
   TIERS,
   type Tier,
 } from "./render/quality";
-import { tileMaterial } from "./render/materials";
+import { setXray, tileMaterial } from "./render/materials";
+import { TransitLayer } from "./render/transit";
 import { Movers } from "./render/movers";
 import { World } from "./render/world";
 import { SimHost } from "./sim/host";
@@ -75,7 +77,34 @@ async function boot(): Promise<void> {
       pedRadius: r.width < 600 ? world.settings.pedRadius : 0,
     });
   });
-  Object.assign(window, { petitParis: { world, clock, tiles, sim, movers } });
+
+  // Metro / RER: x-ray layer (tunnels, stations) + train palette from the routes.
+  const transit = new TransitLayer();
+  world.scene.add(transit.group);
+  transit
+    .load(build)
+    .then(() => movers.setVariants("train", transit.trainVariants()))
+    .catch((e) => console.error("[transit]", e));
+  const xrayButton = document.getElementById("xray") as HTMLButtonElement;
+  const toggleXray = (on: boolean) => {
+    transit.setVisible(on);
+    setXray(on, [world.underlay.material as MeshLambertMaterial]);
+    // Trains join the transparent pass after the ground, so they read through it.
+    const trains = movers.layers.train.mesh;
+    trains.renderOrder = on ? 12 : 0;
+    (trains.material as MeshLambertMaterial).transparent = on;
+    (trains.material as MeshLambertMaterial).needsUpdate = true;
+    xrayButton.setAttribute("aria-pressed", String(on));
+  };
+  xrayButton.hidden = false;
+  xrayButton.title = t(lang, "xray");
+  xrayButton.onclick = () =>
+    toggleXray(xrayButton.getAttribute("aria-pressed") !== "true");
+  if (config.debug.has("xray")) toggleXray(true);
+
+  Object.assign(window, {
+    petitParis: { world, clock, tiles, sim, movers, transit, toggleXray },
+  });
   status.textContent = build.demo ? t(lang, "demoData") : "";
   status.hidden = !build.demo;
 

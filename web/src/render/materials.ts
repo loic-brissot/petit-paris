@@ -88,7 +88,8 @@ function buildings(): MeshLambertMaterial {
         diffuseColor.rgb *= 1.0 + ${JITTER.toFixed(3)} * (2.0 * seed - 1.0);
         // Soft toy-like lift on vertical faces near the ground is baked (AO); add a touch of
         // brightness with height so tall blocks read against the street.
-        diffuseColor.rgb *= mix(0.96, 1.04, clamp(vWorld.y / 40.0, 0.0, 1.0));`,
+        diffuseColor.rgb *= mix(0.96, 1.04, clamp(vWorld.y / 40.0, 0.0, 1.0));
+        diffuseColor.a = mix(1.0, 0.5, uXray);`,
       )
       .replace(
         "#include <emissivemap_fragment>",
@@ -114,7 +115,9 @@ function ground(): MeshLambertMaterial {
       `${OPAQUE_COLOR}
       // Paper grain: two octaves of value noise in world space.
       float g = vnoise(vWorld.xz * 0.35) * 0.6 + vnoise(vWorld.xz * 1.7) * 0.4;
-      diffuseColor.rgb *= 0.975 + 0.05 * g;`,
+      diffuseColor.rgb *= 0.975 + 0.05 * g;
+      // X-ray: 35 % see-through, with the paper grain showing in the alpha.
+      diffuseColor.a = mix(1.0, 0.62 + 0.1 * g, uXray);`,
     );
   });
   return m;
@@ -130,7 +133,8 @@ function water(): MeshLambertMaterial {
         vec2 p = vWorld.xz * 0.11;
         float r = vnoise(p + vec2(uTime * 0.05, uTime * 0.02)) * 0.6
                 + vnoise(p * 2.3 - vec2(uTime * 0.04, -uTime * 0.03)) * 0.4;
-        diffuseColor.rgb *= mix(0.97, 1.07, smoothstep(0.45, 0.85, r));`,
+        diffuseColor.rgb *= mix(0.97, 1.07, smoothstep(0.45, 0.85, r));
+        diffuseColor.a = mix(1.0, 0.6, uXray);`,
       )
       .replace(
         "#include <normal_fragment_maps>",
@@ -150,7 +154,8 @@ function trees(): MeshLambertMaterial {
   return lambert("trees", (s) => {
     s.fragmentShader = s.fragmentShader.replace(
       "#include <color_fragment>",
-      OPAQUE_COLOR,
+      `${OPAQUE_COLOR}
+      diffuseColor.a = mix(1.0, 0.5, uXray);`,
     );
   });
 }
@@ -169,6 +174,7 @@ export function tileMaterial(group: TileGroup): Material {
   if (!m) {
     m = makers[group]();
     cache.set(group, m);
+    if (xrayOn) applyXray(m, true);
   }
   return m;
 }
@@ -176,3 +182,20 @@ export function tileMaterial(group: TileGroup): Material {
 export const allTileMaterials = (): Material[] => [...cache.values()];
 
 export const underlayColor = new Color(GROUND.street);
+
+let xrayOn = false;
+
+function applyXray(m: Material, on: boolean): void {
+  m.transparent = on;
+  // The ground must not hide what is under it; buildings keep depth so they sort.
+  m.depthWrite = !on || m.name === "buildings";
+  if (!cache.has(m.name as TileGroup)) m.opacity = on ? 0.62 : 1;
+  m.needsUpdate = true;
+}
+
+/** Toggle the x-ray look on every tile material (and any extra, e.g. the underlay). */
+export function setXray(on: boolean, extra: Material[] = []): void {
+  xrayOn = on;
+  shared.uXray.value = on ? 1 : 0;
+  for (const m of [...cache.values(), ...extra]) applyXray(m, on);
+}
