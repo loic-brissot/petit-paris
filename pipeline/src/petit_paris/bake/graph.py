@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import geopandas as gpd
 import igraph as ig
 import numpy as np
+import shapely
 
 from ..geo import CITY_ORIGIN
 
@@ -32,6 +33,13 @@ WALK_ROADS = {
     "steps", "cycleway", "track",
 }  # fmt: skip
 MODES = ("car", "bike", "walk")
+# Car ways open only to local traffic (destination / delivery, "Paris Centre" ZTL streets) or lying
+# in the ZTL: a car may use them only at the start and end of its trip, so routing makes them
+# expensive and `bake.movers` rejects routes that cross them in the middle.
+RESTRICTED_FACTOR = 6.0
+CAR_ACCESS_KEYS = ("motorcar", "motor_vehicle", "vehicle", "access")  # most specific first
+_OPEN = {"yes", "designated", "permissive", "official"}
+_LOCAL = {"destination", "delivery"}
 BIKE_SPEED = 4.5
 WALK_SPEED = 1.3
 
@@ -57,6 +65,43 @@ def _bike_factor(r) -> float:
     return 1.0
 
 
+def _tokens(v) -> set[str]:
+    return {t.strip() for t in str(v).split(";")} if v else set()
+
+
+def _conditionally_closed(r) -> bool:
+    """`<key>:conditional = no @ (...)` on a car key: the way is closed at some hour (the sim runs
+    all day, so it is dropped: school streets, Paris Respire)."""
+    for k in CAR_ACCESS_KEYS:
+        v = r.get(f"{k}:conditional")
+        if v and any(c.strip().startswith(("no @", "private @")) for c in str(v).split(";")):
+            return True
+    return False
+
+
+def car_access(r) -> str:
+    """ "open", "local" (destination / delivery only) or "closed" for cars. The most specific key
+    present decides (motorcar > motor_vehicle > vehicle > access); a way is open to cars when it
+    carries a `yes`-like token, local for `destination` / `delivery`, else closed."""
+    hw = r["highway"]
+    if hw not in DRIVE_SPEED or r.get("service") in (
+        "parking_aisle",
+        "driveway",
+        "emergency_access",
+    ):
+        return "closed"
+    if _conditionally_closed(r):
+        return "closed"
+    for k in CAR_ACCESS_KEYS:
+        tok = _tokens(r.get(k))
+        if not tok:
+            continue
+        if tok & _OPEN:
+            return "open"
+        return "local" if tok & _LOCAL else "closed"
+    return "open"
+
+
 def _access(r, mode: str) -> tuple[bool, bool]:
     """(forward, backward) allowed for `mode`."""
     hw, acc = r["highway"], r.get("access")
@@ -66,13 +111,7 @@ def _access(r, mode: str) -> tuple[bool, bool]:
     fwd_only = oneway in ("yes", "true", "1")
     bwd_only = oneway == "-1"
     if mode == "car":
-        if (
-            hw not in DRIVE_SPEED
-            or acc in ("no", "private")
-            or r.get("motor_vehicle") in ("no", "private")
-        ):
-            return False, False
-        if r.get("service") in ("parking_aisle", "driveway", "emergency_access"):
+        if car_access(r) == "closed":
             return False, False
     elif mode == "bike":
         ok = hw in BIKE_ROADS or (hw in BIKE_SHARED and _yes(r.get("bicycle")))
@@ -102,7 +141,7 @@ def _access(r, mode: str) -> tuple[bool, bool]:
 @dataclass
 class Graph:
     mode: str
-    g: ig.Graph  # directed; edge attrs: way, length, cost, highway; vertex attr: osm, x, y
+    g: ig.Graph  # directed; edge attrs: way, length, cost, highway, restricted; vertex: osm, x, y
     geom: list[np.ndarray]  # per edge polyline, world xy, oriented source → target
 
     def path_polyline(self, edges: list[int]) -> np.ndarray:
@@ -112,8 +151,10 @@ class Graph:
         return np.concatenate(parts)
 
 
-def build_graph(roads: gpd.GeoDataFrame, mode: str) -> Graph:
-    """Directed graph for `mode`, largest strongly connected component only."""
+def build_graph(roads: gpd.GeoDataFrame, mode: str, ztl: shapely.Polygon | None = None) -> Graph:
+    """Directed graph for `mode`, largest strongly connected component only. For cars, edges are
+    `restricted` when local-access only or inside `ztl` (Lambert-93, bridges and tunnels excepted).
+    """
     df = roads.drop(columns="geometry").astype(object)
     recs = df.where(df.notna(), None).to_dict("records")
     coords = [np.asarray(g.coords)[:, :2] for g in roads.geometry.values]
@@ -127,7 +168,8 @@ def build_graph(roads: gpd.GeoDataFrame, mode: str) -> Graph:
         use[nodes[-1]] += 1
     vid: dict[int, int] = {}
     vx, vy = [], []
-    edges, attrs, geoms = [], {"way": [], "length": [], "cost": [], "highway": []}, []
+    edges, geoms = [], []
+    attrs = {"way": [], "length": [], "cost": [], "highway": [], "restricted": []}
 
     def vertex(osm: int, xy: np.ndarray) -> int:
         if osm not in vid:
@@ -141,9 +183,17 @@ def build_graph(roads: gpd.GeoDataFrame, mode: str) -> Graph:
         if len(nodes) != len(c):
             continue
         hw = r["highway"]
+        local = False
         if mode == "car":
             speed = DRIVE_SPEED[hw]
             factor = 1.0
+            local = car_access(r) == "local"
+            in_ztl_way = (
+                ztl is not None
+                and not (_tokens(r.get("motorcar")) | _tokens(r.get("motor_vehicle"))) & _OPEN
+                and r.get("bridge") in (None, "no")
+                and r.get("tunnel") in (None, "no")
+            )
         elif mode == "bike":
             speed, factor = BIKE_SPEED, _bike_factor(r)
         else:
@@ -155,6 +205,12 @@ def build_graph(roads: gpd.GeoDataFrame, mode: str) -> Graph:
             seg = c[start : k + 1] - np.array(CITY_ORIGIN)
             length = float(np.linalg.norm(np.diff(seg, axis=0), axis=1).sum())
             if length > 0:
+                restricted = local
+                if mode == "car" and in_ztl_way and not restricted:
+                    mid = shapely.LineString(seg).interpolate(0.5, normalized=True)
+                    restricted = bool(
+                        ztl.contains(shapely.Point(mid.x + CITY_ORIGIN[0], mid.y + CITY_ORIGIN[1]))
+                    )
                 a, b = vertex(nodes[start], c[start]), vertex(nodes[k], c[k])
                 for ok, (s, t, gg) in ((fwd, (a, b, seg)), (bwd, (b, a, seg[::-1]))):
                     if ok:
@@ -162,7 +218,10 @@ def build_graph(roads: gpd.GeoDataFrame, mode: str) -> Graph:
                         geoms.append(gg.astype(np.float64))
                         attrs["way"].append(int(r["osm_id"]))
                         attrs["length"].append(length)
-                        attrs["cost"].append(length / speed * factor)
+                        attrs["cost"].append(
+                            length / speed * factor * (RESTRICTED_FACTOR if restricted else 1.0)
+                        )
+                        attrs["restricted"].append(restricted)
                         attrs["highway"].append(hw)
             start = k
     g = ig.Graph(n=len(vx), edges=edges, directed=True, edge_attrs=attrs)

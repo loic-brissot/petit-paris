@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from ..areas import ztl_paris_centre
 from ..calendar import DAY_TYPES
 from ..formats import movers as fmt
 from ..geo import CITY_ORIGIN, Tile, tile_of
@@ -94,8 +95,25 @@ def _tile_of_xy(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     )
 
 
+def through_restricted(restricted: list[bool]) -> bool:
+    """True when a restricted edge (local access / ZTL) lies strictly inside the route, i.e. is not
+    in the run of restricted edges that starts or ends it: the car would be driving through."""
+    n = len(restricted)
+    lo = 0
+    while lo < n and restricted[lo]:
+        lo += 1
+    hi = n
+    while hi > lo and restricted[hi - 1]:
+        hi -= 1
+    return any(restricted[lo:hi])
+
+
+DEST_TRIES = 8  # destinations tried per origin before the origin is dropped
+
+
 def route_library(gr: Graph, tiles: list[str], n_per_tile: int, mode: str) -> list[Route]:
     g = gr.g
+    restricted = g.es["restricted"]
     vx, vy = np.array(g.vs["x"]), np.array(g.vs["y"])
     vtile = _tile_of_xy(vx, vy)
     cost = g.es["cost"]
@@ -113,8 +131,12 @@ def route_library(gr: Graph, tiles: list[str], n_per_tile: int, mode: str) -> li
             ok = np.flatnonzero((d >= MIN_TRIP[mode]) & (d <= MAX_TRIP[mode]))
             if len(ok) == 0:
                 continue
-            dest = int(rng.choice(ok))
-            path = g.get_shortest_path(int(o), dest, weights=cost, output="epath")
+            path = None
+            for dest in rng.choice(ok, size=min(DEST_TRIES, len(ok)), replace=False):
+                p = g.get_shortest_path(int(o), int(dest), weights=cost, output="epath")
+                if p and not through_restricted([restricted[e] for e in p]):
+                    path = p
+                    break
             if not path:
                 continue
             xy = gr.path_polyline(path)
@@ -275,7 +297,7 @@ def bake_vehicles(ctx: BakeContext, roads: gpd.GeoDataFrame) -> dict:
     rates: dict[str, dict[str, list[list[float]]]] = {}
     report = {}
     for mode in ("car", "bike"):
-        gr = build_graph(roads, mode)
+        gr = build_graph(roads, mode, ztl_paris_centre() if mode == "car" else None)
         routes = route_library(gr, tiles, ROUTES_PER_TILE[mode], mode)
         for r in routes:
             r.xy = _dedupe(r.xy)
