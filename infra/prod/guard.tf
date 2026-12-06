@@ -4,7 +4,6 @@
 
 locals {
   guard_name     = "petit-paris-guard"
-  guard_package  = "${path.root}/../../lambdas/dist/guard.zip"
   guard_log      = "/aws/lambda/${local.guard_name}"
   guard_arn      = "arn:${local.partition}:lambda:${var.region}:${local.account_id}:function:${local.guard_name}"
   pointer_keys   = ["assets/current.json", "assets/current.live.json"]
@@ -78,8 +77,8 @@ resource "aws_lambda_function" "guard" {
   runtime          = "python3.13"
   architectures    = ["arm64"]
   handler          = "guard_lambda.handler.handler"
-  filename         = local.guard_package
-  source_code_hash = filebase64sha256(local.guard_package)
+  filename         = var.guard_package
+  source_code_hash = filebase64sha256(var.guard_package)
   memory_size      = 128
   timeout          = 30
 

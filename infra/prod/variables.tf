@@ -32,3 +32,9 @@ variable "guard_threshold_gb" {
   type        = number
   default     = 900
 }
+
+variable "guard_package" {
+  description = "Guard deployment zip, built by lambdas/build.sh. A variable so validate works without it."
+  type        = string
+  default     = "../../lambdas/dist/guard.zip"
+}
