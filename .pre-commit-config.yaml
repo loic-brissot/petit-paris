@@ -61,6 +61,12 @@ repos:
         language: system
         files: ^(lambdas/weather/|pipeline/src/petit_paris/formats/(_json|live)\.py$)
         pass_filenames: false
+      - id: lambda-guard-tests
+        name: lambda guard tests (pytest)
+        entry: uv run --directory lambdas/guard pytest -q
+        language: system
+        files: ^(lambdas/guard/|pipeline/src/petit_paris/formats/(_json|manifest)\.py$)
+        pass_filenames: false
       - id: web-format
         name: web format (prettier)
         entry: pnpm -C web format:check
