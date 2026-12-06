@@ -16,7 +16,15 @@ TILE = "1302_13724"
 
 
 def _gdf(rows: list[dict]) -> gpd.GeoDataFrame:
-    defaults = {"period": 3, "tissu": "TR", "roof": "flat", "roof_mat": "A", "tile": TILE}
+    defaults = {
+        "period": 3,
+        "tissu": "TR",
+        "roof": "flat",
+        "roof_mat": "A",
+        "tile": TILE,
+        "church": False,
+        "h_max": None,
+    }
     rows = [{**defaults, "id": k + 1, **r} for k, r in enumerate(rows)]
     return gpd.GeoDataFrame(rows, geometry=[r.pop("geometry") for r in rows], crs="EPSG:2154")
 
@@ -124,3 +132,89 @@ def test_dense_tile_budget():
     assert lod1.triangles <= tiles.LOD1_MAX_TRIANGLES
     packed = gltf.pack(gltf.build_glb(TILE, "lod0", {"buildings": lod0.arrays()}))
     assert len(packed) <= tiles.LOD0_MAX_BYTES
+
+
+# --- landmarks (M1.1 §1.6) -----------------------------------------------------------------------
+
+
+def _parts(rows: list[dict]) -> gpd.GeoDataFrame:
+    cols = {"height": None, "min_height": None, "roof_shape": None, "roof_height": None,
+            "roof_direction": None, "levels": None, "min_level": None}  # fmt: skip
+    rows = [{**cols, **r} for r in rows]
+    return gpd.GeoDataFrame(
+        rows, geometry=[r.pop("geometry") for r in rows], crs="EPSG:2154"
+    ).astype({k: float for k in cols if k != "roof_shape" and k != "roof_direction"})
+
+
+def _top(mb) -> float:
+    return float(mb.arrays()["position"][:, 2].max())
+
+
+def test_landmark_uses_osm_parts_with_roofs():
+    church = _gdf([{"geometry": _box(0, 0, 30, 20), "height": 20.0, "h_max": 60.0, "tissu": "ER",
+                    "church": True}])  # fmt: skip
+    parts = _parts([
+        {"geometry": _box(0, 0, 20, 20), "height": 30.0, "roof_shape": "gabled", "roof_height": 8},
+        {"geometry": _box(20, 0, 10, 10), "height": 52.0, "roof_shape": "pyramidal",
+         "roof_height": 12},
+    ])  # fmt: skip
+    a = bld.lod0(church, parts=parts).arrays()
+    assert np.isclose(a["position"][:, 2].max(), 52.0)
+    slate = np.round(bld.ROOF_COLOURS["slate"] * 255).astype(np.uint8)
+    assert (a["color"][:, :3] == slate).all(axis=1).any()
+    # The part-less quarter of the footprint is extruded to h_med (20 m), not to h_max.
+    rest = a["position"][a["position"][:, 0] > 20 + X0 - CITY_ORIGIN[0] + 1]
+    assert (rest[rest[:, 1] > Y0 - CITY_ORIGIN[1] + 11][:, 2] <= 20.0 + 1e-3).all()
+
+
+def test_landmark_without_parts_goes_to_h_max_church_gets_a_pitched_roof():
+    b = _gdf([
+        {"geometry": _box(0, 0, 12, 30), "height": 15.0, "h_max": 30.0, "tissu": "ER"},
+        {"geometry": _box(40, 0, 12, 30), "height": 15.0, "h_max": 30.0, "church": True},
+        {"geometry": _box(80, 0, 12, 30), "height": 15.0, "h_max": 30.0},
+    ])  # fmt: skip
+    a = bld.lod0(b).arrays()
+    z = a["position"][:, 2]
+    x = a["position"][:, 0] + CITY_ORIGIN[0] - X0
+    assert np.isclose(z[x < 20].max(), 30.0)  # ER → h_max
+    nz = np.abs(a["normal"][:, 2])
+    church = (x > 30) & (x < 60)
+    assert ((nz > 0.2) & (nz < 0.99) & church).any()  # sloped faces: pitched roof
+    assert np.isclose(z[church].max(), 30.0)
+    assert np.isclose(z[x > 70].max(), 15.0)  # an ordinary building stays at h_med
+
+
+def test_landmarks_never_merge_into_lod1_blocks():
+    row = [{"geometry": _box(12 * k, 0, 12, 15), "height": 18.0} for k in range(5)]
+    row[2] = {**row[2], "tissu": "ER", "h_max": 50.0}
+    b = _gdf(row)
+    a = bld.lod1(b).arrays()
+    pos = a["position"]
+    x0 = X0 - CITY_ORIGIN[0]
+    mid = (pos[:, 0] > x0 + 23.5) & (pos[:, 0] < x0 + 36.5)
+    assert np.isclose(pos[mid, 2].max(), 50.0)  # own silhouette, not the block's mean height
+    assert np.isclose(pos[~mid][:, 2].max(), 18.0)
+    assert len(bld.blocks(b[b.tissu != "ER"])) == 2
+
+
+def test_landmark_parts_with_levels_and_unknown_heights():
+    b = _gdf([{"geometry": _box(0, 0, 20, 20), "height": 14.0, "tissu": "ER", "h_max": 14.0}])
+    parts = _parts([
+        {"geometry": _box(0, 0, 10, 20), "levels": 5.0},
+        {"geometry": _box(10, 0, 10, 20)},  # nothing known: the footprint's h_med
+    ])  # fmt: skip
+    a = bld.lod0(b, parts=parts).arrays()
+    x = a["position"][:, 0] + CITY_ORIGIN[0] - X0
+    assert np.isclose(a["position"][x < 10, 2].max(), 5 * bld.LEVEL)
+    assert np.isclose(a["position"][x > 10, 2].max(), 14.0)
+
+
+def test_part_assignment_is_global_and_one_to_one():
+    b = _gdf([
+        {"geometry": _box(0, 0, 20, 20), "tissu": "ER"},
+        {"geometry": _box(20, 0, 20, 20), "tissu": "ER"},
+    ])  # fmt: skip
+    parts = _parts([{"geometry": _box(19.5, 5, 1, 1), "height": 9.0}])  # on the shared wall
+    asg = bld.assign_parts(b, parts)
+    assert sum(len(v) for v in asg.values()) == 1
+    assert bld.assign_parts(b, None) == {}

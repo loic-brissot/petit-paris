@@ -33,13 +33,19 @@ class TileStats:
 def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
     """Write lod0/lod1 for every area tile. Returns per-tile stats (empty list = no buildings)."""
     b = gpd.read_parquet(ctx.work / "buildings.parquet")
+    pp = ctx.work / "osm_parts.parquet"
+    if pp.exists():
+        parts = bld.assign_parts(b[bld.landmark_mask(b)], gpd.read_parquet(pp))
+    else:
+        parts = None
+        log.warning("no osm_parts.parquet: landmarks have no 3D parts (rerun ingest osm)")
     raw: dict = {}
     tris: dict = {}
     for tile in ctx.area.tile_ids:
         t = b[b["tile"] == tile]
         if t.empty:
             continue
-        for kind, mb in (("lod0", bld.lod0(t)), ("lod1", bld.lod1(t))):
+        for kind, mb in (("lod0", bld.lod0(t, parts=parts)), ("lod1", bld.lod1(t, parts=parts))):
             path = ctx.out / "tiles" / tile / f"{kind}.glb"
             raw[path] = build_glb(tile, kind, {"buildings": mb.arrays()})
             tris[path] = (tile, kind, mb.triangles)

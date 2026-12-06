@@ -17,6 +17,10 @@
   </node>
   <node id="10" lat="48.8570" lon="2.3440" version="1"/>
   <node id="11" lat="48.8575" lon="2.3520" version="1"/>
+  <node id="12" lat="48.8530" lon="2.3500" version="1"/>
+  <node id="13" lat="48.8530" lon="2.3503" version="1"/>
+  <node id="14" lat="48.8533" lon="2.3503" version="1"/>
+  <node id="15" lat="48.8533" lon="2.3500" version="1"/>
   <way id="100" version="1">
     <nd ref="1"/><nd ref="2"/><nd ref="3"/>
     <tag k="highway" v="primary"/>
@@ -34,5 +38,14 @@
     <tag k="railway" v="subway"/>
     <tag k="tunnel" v="yes"/>
     <tag k="layer" v="-2"/>
+  </way>
+  <way id="103" version="1">
+    <nd ref="12"/><nd ref="13"/><nd ref="14"/><nd ref="15"/><nd ref="12"/>
+    <tag k="building:part" v="yes"/>
+    <tag k="height" v="73 m"/>
+    <tag k="min_height" v="69"/>
+    <tag k="roof:shape" v="pyramidal"/>
+    <tag k="roof:height" v="4,5"/>
+    <tag k="building:levels" v="3-4"/>
   </way>
 </osm>

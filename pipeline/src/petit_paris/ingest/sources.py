@@ -89,7 +89,7 @@ def download_bdtopo(area: Area) -> list[Fetched]:
             "TYPENAMES": "BDTOPO_V3:batiment",
             "SRSNAME": "EPSG:2154",
             "BBOX": f"{x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f},EPSG:2154",
-            "PROPERTYNAME": "geometrie,hauteur",
+            "PROPERTYNAME": "geometrie,hauteur,nature",
             "OUTPUTFORMAT": "application/json",
             "SORTBY": "cleabs",
             "COUNT": str(WFS_PAGE),

@@ -17,6 +17,7 @@ from ..geo import tile_of
 from .gtfs import lonlat_to_l93
 
 DEFAULT_HEIGHT = 12.0  # m, when neither Apur nor BD TOPO has a height
+CHURCH_NATURES = {"Eglise", "Chapelle"}  # BD TOPO `batiment.nature`
 ROOF_FORMS = {1: "flat", 2: "gable", 3: "gable", 4: "mansard"}
 PROFILE_DAY = {"JOHV": "weekday", "SAHV": "saturday", "DIJFP": "sunday_holiday"}
 
@@ -36,11 +37,12 @@ def normalize_buildings(
     area: Area, apur_pages: list[Path], bdtopo_pages: list[Path]
 ) -> gpd.GeoDataFrame:
     """Apur footprints with a height (Apur `h_med`, else BD TOPO `hauteur`, else a default), the
-    period, roof form/material and the tile (by representative point). Only area tiles are kept."""
+    period, roof form/material, whether BD TOPO calls it a church, and the tile (by representative
+    point). Only area tiles are kept."""
     b = _read_geojson_pages(apur_pages).drop_duplicates("OBJECTID")
     b = b[b.geometry.notna() & ~b.geometry.is_empty].copy()
     b["geometry"] = shapely.make_valid(b.geometry.values)
-    b = b.explode(index_parts=False)
+    b = b.explode(index_parts=False).reset_index(drop=True)
     b = b[b.geom_type == "Polygon"].copy()
     b = b[b.area >= 4.0]  # slivers
     rep = b.geometry.representative_point()
@@ -49,9 +51,15 @@ def normalize_buildings(
 
     height = b["h_med"].astype(float)
     b["height_source"] = np.where(height.notna() & (height > 0), "apur", None)
+    bd = _read_geojson_pages(bdtopo_pages) if bdtopo_pages else None
+    b["church"] = False
+    if bd is not None and "nature" in bd:
+        ch = bd[bd["nature"].isin(CHURCH_NATURES)][["geometry"]]
+        pts = gpd.GeoDataFrame(geometry=rep[b.index].values, index=b.index, crs=b.crs)
+        hit = gpd.sjoin(pts, ch, predicate="within", how="inner")
+        b.loc[hit.index.unique(), "church"] = True
     missing = b["height_source"].isna()
-    if missing.any() and bdtopo_pages:
-        bd = _read_geojson_pages(bdtopo_pages)
+    if missing.any() and bd is not None:
         bd = bd[bd["hauteur"].notna()][["hauteur", "geometry"]]
         pts = gpd.GeoDataFrame(
             geometry=rep[b.index[missing]].values, index=b.index[missing], crs=b.crs
@@ -76,6 +84,7 @@ def normalize_buildings(
             "roof": b["c_forme_toit"].map(ROOF_FORMS).fillna("flat").values,
             "roof_mat": b["c_toiture_mat"].values,
             "tissu": b["c_tissu"].values,
+            "church": b["church"].values,
             "morpho": b["c_morpho"].astype("Int32").values,
             "igh": (b["b_igh"] == "O").values,
             "ground_alt": b["al_med_mnt"].astype(float).values,
