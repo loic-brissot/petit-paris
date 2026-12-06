@@ -46,3 +46,4 @@ tile for quick runs). Conventions (CRS, world origin, tile grid) live in `src/pe
 |---|---|---|
 | `buildings` | `tiles/{tile}/lod0.glb`, `lod1.glb` | Roofs by `c_forme_toit` (mansard, hip/gable, flat), walls by period, AO at wall bases, party walls hidden up to the neighbour's height. lod1 = blocks merged and simplified. Budgets checked per tile |
 | `ground` | `tiles/{tile}/ground.glb` | OSM paper, streets (width by class), parks, plazas; the Seine 4 m below street level with quay walls; bridge decks; up to 400 lollipop trees per tile (`natural=tree`, not in water or buildings) |
+| `transit` | `transit/routes.json`, `stations.json`, `shapes.bin`, `{serviceDay}/{HH}.bin` | Service days `--day − 1 … + 7`. Trips clipped to the bake-bbox stops ± 1; stops projected monotonically on the shapes; tunnels = within 15 m of an OSM `tunnel=yes` track (metro −12 m, RER −25 m, 80 m ramps). Logs the shape ↔ OSM median per line (warns ≥ 10 m) |

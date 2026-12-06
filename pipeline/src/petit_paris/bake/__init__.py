@@ -6,7 +6,7 @@ import logging
 import os
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from .. import paths
@@ -53,10 +53,22 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings", "ground")
+STAGES = ("buildings", "ground", "transit")
 
 
-def run(area: Area, build: str | None = None, only: list[str] | None = None) -> BakeContext:
+def today_paris() -> date:
+    from ..calendar import PARIS
+
+    return datetime.now(PARIS).date()
+
+
+def run(
+    area: Area,
+    build: str | None = None,
+    only: list[str] | None = None,
+    day: date | None = None,
+) -> BakeContext:
+    """Bake every stage (or `only`). Transit covers service days `day − 1 … day + 7`."""
     stages = list(only) if only else list(STAGES)
     unknown = set(stages) - set(STAGES)
     if unknown:
@@ -71,4 +83,8 @@ def run(area: Area, build: str | None = None, only: list[str] | None = None) -> 
         from .tiles import bake_ground
 
         bake_ground(ctx)
+    if "transit" in stages:
+        from .transit import bake_transit, service_days
+
+        bake_transit(ctx, service_days(day or today_paris()))
     return ctx
