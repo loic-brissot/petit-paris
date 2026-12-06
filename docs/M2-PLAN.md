@@ -1,9 +1,8 @@
 # M2 — All of Paris (public launch): implementation plan
 
-Status: draft, 2026-12-06. Starts once M1.1 ([plan](M1.1-PLAN.md)) is merged. Read it with
+Status: ready to implement, 2026-12-06 (all decisions confirmed). Starts once M1.1 ([plan](M1.1-PLAN.md)) is merged. Read it with
 [SCOPE.md](SCOPE.md) (the why), [M1-PLAN.md](M1-PLAN.md) (what exists) and
-[CONTRIBUTING.md](../CONTRIBUTING.md) (the how). Items marked **(confirm)** are proposals waiting for a
-decision. Everything else follows from decisions already made.
+[CONTRIBUTING.md](../CONTRIBUTING.md) (the how).
 
 ## 1. Goal
 
@@ -19,14 +18,14 @@ without breaking the €10/month budget.
 | Bake margin | 1 km around Paris for transit, graphs and routes, so movers enter and leave at the périphérique. Buildings only inside Paris |
 | Transit | All metro lines, RER A–E, and **every tram line with a stop inside Paris**, chosen from the data, with no fixed list (today T2, T3a, T3b, T9, and any extension in the feed). Tram is surface-only and uses the same trip format as metro/RER |
 | Ambient | City-wide route libraries and calibration on every Paris road and bike counter. The 1 : 2 : 10 rule from M1.1 holds everywhere. Simulation stays near the camera: the worker runs only the tiles in the active ring |
-| Landmarks | M1.1's method applied to Paris. Hero list **(confirm)**: Eiffel Tower, Arc de Triomphe, Sacré-Cœur, Invalides dome, Panthéon, Tour Montparnasse, Opéra Garnier, Grand Palais (glass roof), Centre Pompidou, Bibliothèque François-Mitterrand towers, Philharmonie, Tours Duo, plus the six from M1.1. Every `Édifice remarquable` gets OSM parts or `h_max` |
-| Search | Local index (metro/RER/tram stations, Vélib' stations, landmarks, street names) baked by the pipeline. **Addresses through the Géoplateforme geocoder** (`data.geopf.fr/geocodage`, no key, called from the browser) **(confirm, or drop to phase 2)** |
+| Landmarks | M1.1's method applied to Paris. Hero list (confirmed): Eiffel Tower, Arc de Triomphe, Sacré-Cœur, Invalides dome, Panthéon, Tour Montparnasse, Opéra Garnier, Grand Palais (glass roof), Centre Pompidou, Bibliothèque François-Mitterrand towers, Philharmonie, Tours Duo, plus the six from M1.1. Every `Édifice remarquable` gets OSM parts or `h_max` |
+| Search | Local index (metro/RER/tram stations, Vélib' stations, landmarks, street names) baked by the pipeline. **Addresses through the Géoplateforme geocoder** (`data.geopf.fr/geocodage`, no key, called from the browser) (confirmed for M2) |
 | Fly-to | Camera eases to the result: a 1–2 s arc that zooms out, then in. The URL keeps the view (`#x,y,width,yaw,pitch`) so a view can be shared |
 | Eiffel sparkle | The Eiffel Tower sparkles for 5 minutes on the hour from nightfall. Point sprites, deterministic from the clock. The current schedule is checked before C13 |
 | Camera | View width 150 m – **12 km**, so all of Paris fits on a phone. Panning is clamped to Paris + 1 km |
 | Builds | **Split into two layers**. The *world* build (buildings, ground, graphs, route libraries, Vélib' placement, landmarks, search) is baked weekly or when a source changes. The *transit* build is baked daily. Browsers keep the world tiles across days, so a repeat visit downloads only transit |
-| Kill switch | A Lambda checks CloudFront egress for the month every hour. Above the threshold it replaces `assets/current.json` with `{"paused": true}` and invalidates it, and the client shows a poster. To resume, run one command. Threshold **(confirm)**: 900 GB/month (inside the 1 TB free tier) |
-| Domain | **(confirm)**: stay on the CloudFront URL, or buy a domain for launch (Route 53 + ACM, about €12/year + €0.50/month) |
+| Kill switch | A Lambda checks CloudFront egress for the month every hour. Above the threshold it replaces `assets/current.json` with `{"paused": true}` and invalidates it, and the client shows a poster. To resume, run one command. Threshold (confirmed): **900 GB/month**, inside the 1 TB free tier, so egress never costs money |
+| Domain | **None for launch**: stay on the CloudFront URL (confirmed). A domain can be added later |
 | Analytics | None. CloudFront metrics only (request and byte counts). No cookies, so no consent banner |
 | Perf devices | Same as M1: iPhone 12 and Pixel 6a. **Launch is gated on the real-device checks in `web/PERF.md` passing**, on M1.1 first and then city-wide |
 
@@ -113,8 +112,6 @@ Changes to `docs/formats.md`, with fixtures and Python + TS readers:
   - `make resume` (or `bash infra/resume.sh`) restores the live pointer.
   - Bootstrap widening: `cloudwatch:GetMetricData`, and CloudFront invalidation for this function's
     role only.
-- **L5 Domain (if confirmed):** Route 53 zone, ACM cert in us-east-1, CloudFront alias, deploy
-  workflow unchanged.
 - Cache headers: world tiles are immutable for 1 year (already), and `current.json` stays no-cache.
   Nothing new is needed.
 
@@ -128,7 +125,7 @@ Changes to `docs/formats.md`, with fixtures and Python + TS readers:
 | transit | P9 → C11 | `bake/transit.py`, `web/src/sim/transit.ts`, `render/transit.ts` |
 | movers | P10 → C14 | `bake/graph.py`, `bake/movers.py`, `bake/velib.py`, `web/src/sim/ambient.ts`, `sim/layout.ts` |
 | client | C10 → C12 → C13 → C15 | `data/tiles.ts`, `render/camera.ts`, `render/world.ts`, `ui/` |
-| infra | L4 (→ L5) | `lambdas/guard`, `infra/` |
+| infra | L4 | `lambdas/guard`, `infra/` |
 
 The workflow split in P7 touches `pipeline.yml`, which nobody else touches. P11 depends on M1.1 F7.
 C16 runs last, and it's yours.
@@ -140,7 +137,7 @@ C16 runs last, and it's yours.
 - All metro, RER and tram lines in Paris run to the timetable, with the M1 test applied to every
   line.
 - Ambient movers follow the 1 : 2 : 10 rule and the access rules everywhere. Two browsers agree.
-- Search finds any station, Vélib' station, landmark, street, and (if confirmed) any address, then
+- Search finds any station, Vélib' station, landmark, street, and any address, then
   flies there. A shared URL reopens the same view.
 - The hero landmarks are recognisable from the overview, and the Eiffel Tower sparkles on the hour
   at night.
