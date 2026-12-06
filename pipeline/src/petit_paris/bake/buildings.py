@@ -416,16 +416,32 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
             r = roof_colour(blk["roof"], blk["roof_mat"])
             add_building(mb, poly, blk["height"], "flat", w, r, seed(blk["id"]))
     # Landmarks keep their own silhouette: coarser outline, small parts dropped.
-    lm = buildings[lm_mask]
+    landmark_mesh(buildings, parts, mb=mb)
+    return mb
+
+
+def landmark_mesh(
+    buildings: gpd.GeoDataFrame,
+    parts: gpd.GeoDataFrame | Assigned | None = None,
+    simplify: float = LOD1_LANDMARK_SIMPLIFY,
+    min_part_area: float = LOD1_MIN_PART_AREA,
+    mb: MeshBuilder | None = None,
+) -> MeshBuilder:
+    """The landmarks among `buildings` at LOD1 detail (coarser outline, small parts dropped), as
+    LOD1 and LOD2 draw them: never merged into blocks."""
+    mb = mb if mb is not None else MeshBuilder()
+    lm = buildings[landmark_mask(buildings)]
+    if lm.empty:
+        return mb
     lm_parts = resolve_parts(buildings, parts)
     claimed = claimed_union(lm_parts)
     heroes = landmarks.match(buildings)
     for b in lm.itertuples():
-        poly = _local(b.geometry).simplify(LOD1_LANDMARK_SIMPLIFY, preserve_topology=True)
+        poly = _local(b.geometry).simplify(simplify, preserve_topology=True)
         if poly.is_empty or poly.geom_type != "Polygon" or poly.area < 8.0:
             continue
         focus = (poly.centroid.x, poly.centroid.y)
-        ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus,
-                            LOD1_LANDMARK_SIMPLIFY, LOD1_MIN_PART_AREA)  # fmt: skip
+        ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus, simplify,
+                            min_part_area)  # fmt: skip
         add_landmark(mb, poly, b, ps, claimed, 0.0, seed(b.id), heroes.get(int(b.id)))
     return mb

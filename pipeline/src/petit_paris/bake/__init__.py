@@ -77,9 +77,9 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings", "ground", "transit", "movers", "velib")
+STAGES = ("buildings", "ground", "supertiles", "transit", "movers", "velib")
 LAYER_STAGES = {
-    "world": ("buildings", "ground", "movers", "velib"),
+    "world": ("buildings", "ground", "supertiles", "movers", "velib"),
     "transit": ("transit",),
 }
 
@@ -100,6 +100,12 @@ def _ground(ctx: BakeContext, day: date | None) -> None:
     from .tiles import bake_ground
 
     bake_ground(ctx)
+
+
+def _supertiles(ctx: BakeContext, day: date | None) -> None:
+    from .supertiles import bake_supertiles
+
+    bake_supertiles(ctx)
 
 
 def _transit(ctx: BakeContext, day: date | None) -> None:
@@ -136,6 +142,7 @@ def _velib(ctx: BakeContext, day: date | None) -> None:
 _STAGE_FNS = {
     "buildings": _buildings,
     "ground": _ground,
+    "supertiles": _supertiles,
     "transit": _transit,
     "movers": _movers,
     "velib": _velib,

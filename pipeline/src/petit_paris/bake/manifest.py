@@ -18,6 +18,7 @@ from ..formats.manifest import (
     WorldManifest,
     dump_transit_manifest,
     dump_world_manifest,
+    supertile_of,
 )
 from ..ingest.sources import LAYER_SOURCES
 from . import LAYER_STAGES, BakeContext
@@ -62,10 +63,19 @@ def build_world_manifest(ctx: BakeContext) -> WorldManifest:
             *(f"peds/{t}.bin" for t in tile_ids),
         ),
     )
+    # The supertiles stage always makes `supertiles/` (formats.md §2.2: absent = no LOD2).
+    supertiles = {}
+    for sid in sorted({supertile_of(t) for t in tile_ids}) if (out / "supertiles").is_dir() else []:
+        f = out / "supertiles" / sid / "lod2.glb"
+        supertiles[sid] = (
+            {"lod2": "lod2.glb", "bytes": f.stat().st_size}
+            if f.exists()
+            else {"lod2": None, "bytes": 0}
+        )
     area: dict = {"name": ctx.area.name, "tiles": tile_ids}
     if ctx.area.bounds_world is not None:
         area["bounds"] = ctx.area.bounds_world
-    return {
+    m: WorldManifest = {
         "schema": 2,
         "layer": "world",
         "build": ctx.build,
@@ -80,6 +90,9 @@ def build_world_manifest(ctx: BakeContext) -> WorldManifest:
             "peds": "peds/{tile}.bin",
         },
     }
+    if supertiles:
+        m["supertiles"] = supertiles  # type: ignore[typeddict-item]
+    return m
 
 
 def build_transit_manifest(ctx: BakeContext) -> TransitManifest:

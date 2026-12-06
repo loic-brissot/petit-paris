@@ -9,7 +9,7 @@ import pytest
 
 from petit_paris import paths, publish
 from petit_paris.areas import get_area
-from petit_paris.bake import BakeContext
+from petit_paris.bake import STAGES, BakeContext
 from petit_paris.bake.manifest import write_manifests
 from petit_paris.formats.manifest import (
     MODES,
@@ -48,7 +48,7 @@ def _bake(tmp_path, monkeypatch, build=BUILD) -> BakeContext:
 
 def test_layered_manifests_from_directory(tmp_path, monkeypatch):
     ctx = _bake(tmp_path, monkeypatch)
-    assert write_manifests(ctx, ["buildings", "ground", "transit", "movers", "velib"]) == [
+    assert write_manifests(ctx, list(STAGES)) == [
         "world",
         "transit",
     ]
@@ -86,7 +86,7 @@ def test_manifest_refuses_missing_files(tmp_path, monkeypatch):
     ctx = _bake(tmp_path, monkeypatch)
     (ctx.out / f"peds/{ctx.area.tile_ids[0]}.bin").unlink()
     with pytest.raises(SystemExit, match="missing"):
-        write_manifests(ctx, ["buildings", "ground", "movers", "velib"])
+        write_manifests(ctx, ["buildings", "ground", "supertiles", "movers", "velib"])
     # A partial bake only warns.
     assert write_manifests(ctx, ["buildings"]) == []
 
@@ -170,7 +170,7 @@ def test_first_publish_upgrades_a_legacy_pointer(tmp_path, monkeypatch):
                   Body=json.dumps({"schema": 1, "build": OLD[0],
                                    "manifest": f"v{OLD[0]}/manifest.json"}).encode())  # fmt: skip
     ctx = _bake(tmp_path, monkeypatch)
-    write_manifests(ctx, ["buildings", "ground", "transit", "movers", "velib"])
+    write_manifests(ctx, list(STAGES))
 
     # World first: no transit build in S3 yet, so the legacy pointer and builds stay.
     s3.order.clear()

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
+import os
+from collections.abc import Callable, Iterable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 
 import geopandas as gpd
@@ -22,6 +26,28 @@ LOD0_MAX_BYTES = 400_000
 LOD1_MAX_TRIANGLES = 8_000
 
 
+# Per-tile meshing runs in worker processes forked after the inputs are loaded into `_SHARED`, so
+# nothing big is pickled. Below `PARALLEL_MIN` tiles (tests, dev areas) it runs inline.
+PARALLEL_MIN = 8
+_SHARED: dict = {}
+
+
+def parallel_map(fn: Callable, items: Iterable, shared: dict) -> list:
+    """`[fn(x) for x in items]`, over every CPU when there are enough items. `fn` reads `shared`
+    from the module-level `_SHARED` (inherited by fork)."""
+    items = list(items)
+    _SHARED.clear()
+    _SHARED.update(shared)
+    try:
+        if len(items) < PARALLEL_MIN or "fork" not in multiprocessing.get_all_start_methods():
+            return [fn(x) for x in items]
+        ctx = multiprocessing.get_context("fork")
+        with ProcessPoolExecutor(os.cpu_count() or 2, mp_context=ctx) as ex:
+            return list(ex.map(fn, items, chunksize=2))
+    finally:
+        _SHARED.clear()
+
+
 @dataclass
 class TileStats:
     tile: str
@@ -39,16 +65,16 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
     else:
         parts = None
         log.warning("no osm_parts.parquet: landmarks have no 3D parts (rerun ingest osm)")
+    by_tile = {t: g for t, g in b.groupby("tile", sort=False)}
+    todo = [t for t in ctx.area.tile_ids if t in by_tile]
+    meshes = parallel_map(_building_meshes, todo, {"by_tile": by_tile, "parts": parts})
     raw: dict = {}
     tris: dict = {}
-    for tile in ctx.area.tile_ids:
-        t = b[b["tile"] == tile]
-        if t.empty:
-            continue
-        for kind, mb in (("lod0", bld.lod0(t, parts=parts)), ("lod1", bld.lod1(t, parts=parts))):
+    for tile, kinds in zip(todo, meshes, strict=True):
+        for kind, (arrays, n) in kinds.items():
             path = ctx.out / "tiles" / tile / f"{kind}.glb"
-            raw[path] = build_glb(tile, kind, {"buildings": mb.arrays()})
-            tris[path] = (tile, kind, mb.triangles)
+            raw[path] = build_glb(tile, kind, {"buildings": arrays})
+            tris[path] = (tile, kind, n)
     stats: dict[str, list[TileStats]] = {t: [] for t in ctx.area.tile_ids}
     for path, data in pack_many(raw).items():
         tile, kind, n = tris[path]
@@ -69,19 +95,35 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
     return stats
 
 
+def _building_meshes(tile: str) -> dict:
+    t, parts = _SHARED["by_tile"][tile], _SHARED["parts"]
+    out = {}
+    for kind, mb in (("lod0", bld.lod0(t, parts=parts)), ("lod1", bld.lod1(t, parts=parts))):
+        out[kind] = (mb.arrays(), mb.triangles)
+    return out
+
+
 GROUND_LAYERS = ("roads", "water", "green", "plazas", "trees")
+
+
+def _ground_meshes(tile: str) -> tuple[dict, int]:
+    osm, b = _SHARED["osm"], _SHARED["buildings"]
+    groups = ground_meshes(Tile.from_id(tile), osm, b.get(tile))
+    return {k: m.arrays() for k, m in groups.items()}, sum(m.triangles for m in groups.values())
 
 
 def bake_ground(ctx: BakeContext) -> dict[str, TileStats]:
     """Write ground.glb for every area tile."""
     osm = {k: gpd.read_parquet(ctx.work / f"osm_{k}.parquet") for k in GROUND_LAYERS}
     b = gpd.read_parquet(ctx.work / "buildings.parquet")
+    footprints = {t: g.geometry for t, g in b.groupby("tile", sort=False)}
+    tiles = ctx.area.tile_ids
+    meshes = parallel_map(_ground_meshes, tiles, {"osm": osm, "buildings": footprints})
     raw, tris = {}, {}
-    for tile in ctx.area.tile_ids:
-        groups = ground_meshes(Tile.from_id(tile), osm, b[b["tile"] == tile].geometry)
+    for tile, (arrays, n) in zip(tiles, meshes, strict=True):
         path = ctx.out / "tiles" / tile / "ground.glb"
-        raw[path] = build_glb(tile, "ground", {k: m.arrays() for k, m in groups.items()})
-        tris[path] = (tile, sum(m.triangles for m in groups.values()))
+        raw[path] = build_glb(tile, "ground", arrays)
+        tris[path] = (tile, n)
     stats = {}
     for path, data in pack_many(raw).items():
         tile, n = tris[path]
