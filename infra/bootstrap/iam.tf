@@ -104,6 +104,8 @@ data "aws_iam_policy_document" "petit_paris" {
       "cloudfront:*OriginAccessControl*",
       "cloudfront:*ResponseHeadersPolicy*",
       "cloudfront:*CachePolicy*",
+      "cloudfront:ListCachePolicies",
+      "cloudfront:ListResponseHeadersPolicies",
       "cloudfront:*Invalidation*",
       "cloudfront:TagResource",
       "cloudfront:UntagResource",
