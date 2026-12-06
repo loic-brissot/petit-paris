@@ -234,7 +234,8 @@ petit-paris/
 4. ~~PRIM account.~~ Done. Key goes into SSM once M0's infra exists (§6).
 5. ~~Licensing.~~ **Decided:** MIT code, source licences + attribution for data (§3). Confirm the
    timetable's "Licence Mobilité" label with IDFM before M2.
-6. **M2**: answered in [M2-PLAN.md](M2-PLAN.md), except the items marked *(confirm)* there. Original list:
+6. **M2**: answered in [M2-PLAN.md](M2-PLAN.md) (2026-12-06): kill switch at 900 GB/month, no domain for launch, address search in M2, 12 hero
+   landmarks. Original list:
    - Real-device results from `web/PERF.md`. They set how much of M2's perf work is needed.
    - Pipeline scale: about 700 tiles plus all metro/RER/tram trips. Check the run time and disk
      against GitHub Actions limits (6 h a job, ~14 GB disk). Can the bake shard by tile?
