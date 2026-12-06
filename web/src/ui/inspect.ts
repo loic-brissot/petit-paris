@@ -144,7 +144,7 @@ export class InspectCard {
       const dot = h("span", { class: "dot" });
       if (c.color) dot.style.background = c.color;
       head.append(dot, h("span", { class: "kind" }, label));
-      if (c.title && c.kind === "station")
+      if (c.title && (c.kind === "station" || c.kind === "stop"))
         head.append(h("strong", { class: "name" }, c.title));
     }
     const dl = h("dl", {});

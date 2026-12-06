@@ -51,6 +51,9 @@ export interface StreamCamera {
 }
 
 const MAX_CONCURRENT = 6;
+/** Tries per file, and the first back-off (doubling). */
+const MAX_TRIES = 3;
+const RETRY_MS = 4000;
 /** Trees show up to this multiple of the near-LOD distance. */
 const TREE_RANGE = 1.25;
 const HYSTERESIS = 1.15;
@@ -109,6 +112,9 @@ class Part {
   gpuBytes = 0;
   triangles = 0;
   lastUsed = 0;
+  /** Failed loads so far, and when the next try may start (performance.now ms). */
+  failures = 0;
+  retryAt = 0;
   /** On screen when loaded (the level the region shows). */
   shown = false;
   trees: Object3D[] = [];
@@ -291,6 +297,9 @@ export class TileStreamer {
     const want = (p: Part | null, prio: number) => {
       if (!p) return;
       p.lastUsed = this.frame;
+      // A network hiccup should not leave a hole: retry a few times, backing off.
+      if (p.state === "failed" && p.failures < MAX_TRIES && now >= p.retryAt)
+        p.state = "idle";
       if (p.state === "idle") queue.push({ p, prio });
     };
     const near = this.lodNear;
@@ -428,7 +437,11 @@ export class TileStreamer {
       this.bytes += buf.byteLength;
       this.onLoad?.();
     } catch (e) {
-      console.error(`[tiles] ${p.owner} ${p.kind}:`, e);
+      p.failures++;
+      p.retryAt = performance.now() + RETRY_MS * 2 ** (p.failures - 1);
+      if (p.failures >= MAX_TRIES)
+        console.error(`[tiles] ${p.owner} ${p.kind}:`, e);
+      else console.warn(`[tiles] ${p.owner} ${p.kind}, will retry:`, e);
       p.state = "failed";
     } finally {
       this.inflight--;

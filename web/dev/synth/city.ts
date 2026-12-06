@@ -1248,5 +1248,65 @@ export function synthBuild(
       });
     }
   }
+  // Search index (docs/formats.md §9): stations, Vélib', the landmark, and named streets.
+  const STREETS = [
+    "Rue de la Paix",
+    "Boulevard Saint-Michel",
+    "Rue du Faubourg-Saint-Honoré",
+    "Avenue de l'Opéra",
+    "Rue de Rivoli",
+    "Quai des Grands-Augustins",
+    "Rue Mouffetard",
+    "Boulevard Haussmann",
+  ];
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const entries: object[] = [];
+  const stations = JSON.parse(tr.files.get("transit/stations.json") as string)
+    .stations as { id: string; name: string; x: number; y: number }[];
+  for (const st of stations)
+    entries.push({
+      name: st.name,
+      kind: "station",
+      x: st.x,
+      y: st.y,
+      ref: st.id,
+    });
+  for (const v of velibStations)
+    entries.push({ name: v.name, kind: "velib", x: v.x, y: v.y, ref: v.id });
+  for (const lm of landmarks as {
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+  }[])
+    entries.push({
+      name: lm.name,
+      kind: "landmark",
+      x: lm.x,
+      y: lm.y,
+      ref: lm.id,
+    });
+  let n = 0;
+  for (const [axis, ls] of [
+    ["u", U_LINES],
+    ["v", V_LINES],
+  ] as const) {
+    for (let a = 2; a < ls.length && n < STREETS.length; a += 5) {
+      const [x, y] = axis === "u" ? toXY(ls[a]!, 0) : toXY(0, ls[a]!);
+      if (!inSlice(x, y) || isWater(x, y)) continue;
+      entries.push({
+        name: STREETS[n++],
+        kind: "street",
+        x: r2(x),
+        y: r2(y),
+        width: 1200,
+      });
+    }
+  }
+  files.set("search/index.json", JSON.stringify({ schema: 1, entries }) + "\n");
+  files.set(
+    "manifest.json",
+    JSON.stringify({ ...manifest, search: "search/index.json" }) + "\n",
+  );
   return { build, files, velibStations };
 }
