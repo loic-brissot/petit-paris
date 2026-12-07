@@ -62,6 +62,10 @@ export class BinReader {
     return new Uint8Array(this.buffer, this.take(n), n);
   }
 
+  i16Array(n: number): Int16Array {
+    return new Int16Array(this.buffer, this.take(2 * n), n);
+  }
+
   u16Array(n: number): Uint16Array {
     return new Uint16Array(this.buffer, this.take(2 * n), n);
   }

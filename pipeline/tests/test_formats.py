@@ -8,7 +8,17 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from petit_paris.formats import FormatError, glb, live, manifest, movers, search, transit, velib
+from petit_paris.formats import (
+    FormatError,
+    glb,
+    live,
+    manifest,
+    movers,
+    search,
+    terrain,
+    transit,
+    velib,
+)
 from petit_paris.formats.fixtures import FIXTURES_DIR, build_fixtures
 
 EXPECTED = json.loads((FIXTURES_DIR / "expected.json").read_text())
@@ -121,6 +131,47 @@ def test_velib_placement_validates() -> None:
     assert velib.read_placement(empty).count == 0
 
 
+def test_terrain_golden() -> None:
+    entry = manifest.load_world_manifest(fx("manifest.json"))["terrain"]
+    t = terrain.read_terrain(fx(terrain.TERRAIN_PATH), entry)
+    want = EXPECTED[terrain.TERRAIN_PATH]
+    assert t.heights.reshape(-1).tolist() == want["heights"]
+    assert (t.nx, t.ny) == (want["nx"], want["ny"])
+    for x, y, z in want["heightAt"]:
+        assert terrain.height_at(t, x, y) == pytest.approx(z, abs=1e-9), (x, y)
+    # Hand-checked: a sample, an edge midpoint, a cell centre, the clamped corners.
+    assert terrain.height_at(t, -1180, -880) == pytest.approx(3.0)
+    assert terrain.height_at(t, -1190, -900) == pytest.approx(0.5)
+    assert terrain.height_at(t, -1170, -870) == pytest.approx(5.75)
+    assert terrain.height_at(t, -9999, -9999) == 0.0
+    assert terrain.height_at(t, 9999, 9999) == pytest.approx(5.0)
+    assert terrain.height_at(None, 123.0, -45.0) == 0.0
+
+
+def test_terrain_validates() -> None:
+    entry = manifest.load_world_manifest(fx("manifest.json"))["terrain"]
+    data = fx(terrain.TERRAIN_PATH)
+    with pytest.raises(FormatError, match="manifest says"):
+        terrain.read_terrain(data, {**entry, "nx": 4})
+    with pytest.raises(FormatError, match="truncated"):
+        terrain.read_heights(data[:-4])
+    with pytest.raises(FormatError, match="range"):
+        terrain.write_heights(np.array([[0, 40000], [0, 0]]))
+    with pytest.raises(FormatError, match="delta"):
+        terrain.write_heights(np.array([[-20000, 20000], [0, 0]]))
+    # Row deltas that sum past int16 are rejected on read.
+    bad = bytearray(data)
+    bad[16:20] = (30000).to_bytes(2, "little", signed=True) * 2
+    with pytest.raises(FormatError, match="range"):
+        terrain.read_heights(bad)
+    w = json.loads(fx("manifest.json"))
+    w["terrain"]["step"] = 0
+    with pytest.raises(FormatError, match="step"):
+        manifest.load_world_manifest(json.dumps(w))
+    del w["terrain"]  # a world with no terrain is valid (flat)
+    assert "terrain" not in manifest.load_world_manifest(json.dumps(w))
+
+
 def test_readers_are_zero_copy() -> None:
     data = bytearray(fx("transit/shapes.bin"))
     s = transit.read_shapes(data)
@@ -221,7 +272,7 @@ def _legacy_manifest() -> dict:
     """The schema-1 combined manifest that the fixtures' two layers make up."""
     w = json.loads(fx("manifest.json"))
     t = json.loads(fx("transit/manifest.json"))
-    for k in ("layer", "supertiles", "landmarks", "search"):
+    for k in ("layer", "terrain", "supertiles", "landmarks", "search"):
         w.pop(k)
     w["schema"] = 1
     w["calendar"] = t["calendar"]

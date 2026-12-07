@@ -145,6 +145,17 @@ class Landmark(TypedDict):
     scale: float
 
 
+class TerrainEntry(TypedDict):
+    path: str
+    x0: float
+    y0: float
+    step: float
+    nx: int
+    ny: int
+    scale: float
+    datum: float
+
+
 class Transit(TypedDict):
     serviceDays: list[str]
     routes: str
@@ -167,6 +178,7 @@ class WorldManifest(TypedDict):
     build: str
     area: Area
     waterZ: NotRequired[float]
+    terrain: NotRequired[TerrainEntry]
     sources: list[Source]
     tiles: dict[str, TileEntry]
     supertiles: NotRequired[dict[str, SupertileEntry]]
@@ -256,6 +268,21 @@ def validate_manifest(o: dict[str, Any]) -> Manifest:
     return o  # type: ignore[return-value]
 
 
+def validate_terrain_entry(e: Any) -> TerrainEntry:
+    """The optional world-manifest `terrain` object (formats.md §2.2, §10)."""
+    e = obj_(e, "$.terrain")
+    str_(e.get("path"), "$.terrain.path")
+    for key in ("x0", "y0", "datum"):
+        num(e.get(key), f"$.terrain.{key}")
+    if num(e.get("step"), "$.terrain.step") <= 0:
+        raise fail("$.terrain.step", "must be > 0")
+    if num(e.get("scale"), "$.terrain.scale") <= 0:
+        raise fail("$.terrain.scale", "must be > 0")
+    int_(e.get("nx"), "$.terrain.nx", min_=2)
+    int_(e.get("ny"), "$.terrain.ny", min_=2)
+    return e  # type: ignore[return-value]
+
+
 def validate_world_manifest(o: dict[str, Any]) -> WorldManifest:
     _layer(o, "world")
     area = obj_(o.get("area"), "$.area")
@@ -266,6 +293,8 @@ def validate_world_manifest(o: dict[str, Any]) -> WorldManifest:
             raise fail("$.area.bounds", "must be [xmin, ymin, xmax, ymax] with min < max")
     if "waterZ" in o and num(o["waterZ"], "$.waterZ") > 0:
         raise fail("$.waterZ", "must be <= 0")
+    if "terrain" in o:
+        validate_terrain_entry(o["terrain"])
     area_tiles = [
         str_(t, f"$.area.tiles[{k}]", TILE_RE)
         for k, t in enumerate(list_(area.get("tiles"), "$.area.tiles"))
