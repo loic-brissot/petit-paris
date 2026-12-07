@@ -6,7 +6,8 @@ One GLB per 4 × 4 tiles (2 km × 2 km), for the overview:
   hard, small courtyards and specks dropped, flat extrusion at the block's mean height.
 - `landmarks`: the landmarks keep their LOD1 shape (parts or `h_max`, heroes), never merged;
   coarser levels simplify them a little too.
-- `ground`: one flat mesh, the paper of the supertile's area tiles with the big parks on it.
+- `ground`: the paper of the supertile's area tiles with the big parks on it, flat, plus low
+  merged canopy blobs over the wooded polygons (W1).
 - `water`: the Seine, flat, just below the paper.
 
 Budgets: ≤ 60 000 triangles and ≤ 400 kB encoded per supertile. A supertile over budget is baked
@@ -28,6 +29,7 @@ from ..formats.manifest import supertile_of
 from ..geo import CITY_ORIGIN, Tile
 from . import BakeContext
 from . import buildings as bld
+from . import woods as wd
 from .gltf import build_glb, pack_many
 from .ground import COLOURS
 from .mesh import MeshBuilder, cap
@@ -131,7 +133,9 @@ def ground_meshes(region: shapely.Geometry, osm: dict[str, gpd.GeoDataFrame],
                                     region)  # fmt: skip
 
     water = clip(osm["water"])
-    parks = shapely.difference(clip(osm["green"]), water)
+    green = osm["green"]
+    wooded = shapely.difference(clip(wd.wooded(green)), water)
+    parks = shapely.difference(clip(green), water)
     land = shapely.difference(region, water)
     ground, water_mb = MeshBuilder(), MeshBuilder()
     for p in _polys(land, lv.ground_simplify, 1.0):
@@ -140,6 +144,10 @@ def ground_meshes(region: shapely.Geometry, osm: dict[str, gpd.GeoDataFrame],
     for p in _polys(parks, lv.ground_simplify, lv.min_park):
         t = cap(_local(p), PARK_DZ)
         ground.add_flat(t, _rgba(COLOURS["park"], len(t)))
+    for p in _polys(wooded, lv.ground_simplify, lv.min_park):
+        t = cap(_local(p), PARK_DZ + wd.WOOD_DZ)
+        ground.add_flat(t, _rgba(wd.WOOD_COLOURS["wood"], len(t)))
+    wd.add_canopy(ground, wooded, lv.ground_simplify, lv.min_park)
     for p in _polys(water, lv.ground_simplify, 50.0):
         t = cap(_local(p), WATER_DZ)
         water_mb.add_flat(t, _rgba(COLOURS["water"], len(t)))

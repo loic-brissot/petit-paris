@@ -36,6 +36,8 @@ ROAD_TAGS = (
     "lanes",
 )
 RAIL_TAGS = ("railway", "name", "tunnel", "layer", "service", "usage")
+# Wooded polygons: trees are scattered inside them (bake/woods.py).
+WOODED = {("landuse", "forest"), ("natural", "wood")}
 GREEN = {
     ("leisure", "park"),
     ("leisure", "garden"),
@@ -186,9 +188,10 @@ class _Collector(osmium.SimpleHandler):
             return
         oid = a.orig_id()
         if target is not None:
-            target.append(
-                {"osm_id": oid, "from_way": a.from_way(), "name": t.get("name"), "geometry": g}
-            )
+            row = {"osm_id": oid, "from_way": a.from_way(), "name": t.get("name"), "geometry": g}
+            if target is self.green:
+                row["wooded"] = any((k, t.get(k)) in WOODED for k in ("landuse", "natural"))
+            target.append(row)
         if kind:
             self.pois.append({"osm_id": oid, "kind": kind, "name": t.get("name"), "geometry": g})
         if is_named:
@@ -244,7 +247,7 @@ def read_osm(path: Path) -> dict[str, gpd.GeoDataFrame]:
         "roads": _gdf(c.roads, ["osm_id", *ROAD_TAGS, "nodes"]),
         "rail": _gdf(c.rail, ["osm_id", *RAIL_TAGS]),
         "water": _gdf(c.water, area_cols),
-        "green": _gdf(c.green, area_cols),
+        "green": _gdf(c.green, [*area_cols, "wooded"]),
         "plazas": _gdf(c.plazas, area_cols),
         "trees": _gdf(c.trees, ["osm_id"]),
         "parts": _gdf(

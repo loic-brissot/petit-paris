@@ -14,6 +14,7 @@ import shapely
 from shapely.geometry import Polygon, box
 
 from ..geo import CITY_ORIGIN, Tile
+from . import woods as wd
 from .buildings import srgb
 from .mesh import MeshBuilder, cap, walls
 
@@ -22,13 +23,14 @@ COLOURS = {
     "street": srgb("#d8c9b2"),
     "plaza": srgb("#e9dcc6"),
     "park": srgb("#cfe3c8"),
+    "wood": wd.WOOD_COLOURS["wood"],
     "water": srgb("#6fb4d8"),
     "quay": srgb("#cbbda6"),
     "bridge": srgb("#d9cdb9"),
     "trunk": srgb("#9a7b5f"),
 }
 CROWNS = [srgb(c) for c in ("#93c283", "#86b878", "#a1cb8d", "#7fb071")]
-Z = {"paper": 0.0, "park": 0.04, "plaza": 0.06, "street": 0.08, "bridge": 0.5}
+Z = {"paper": 0.0, "park": 0.04, "wood": 0.05, "plaza": 0.06, "street": 0.08, "bridge": 0.5}
 WATER_Z = -4.0
 BRIDGE_THICKNESS = 1.2
 STREET_WIDTH = {
@@ -128,10 +130,12 @@ def bake_ground(
     bridges = shapely.intersection(bridges, water)  # only the part over the river is raised
     parks = shapely.difference(_clip(osm["green"].geometry, region), water)
     plazas = shapely.difference(_clip(osm["plazas"].geometry, region), water)
+    wooded = shapely.difference(_clip(wd.wooded(osm["green"]).geometry, region), water)
 
     ground, water_mb, trees = MeshBuilder(), MeshBuilder(), MeshBuilder()
     _add_layer(ground, land, Z["paper"], COLOURS["paper"])
     _add_layer(ground, parks, Z["park"], COLOURS["park"])
+    _add_layer(ground, wooded, Z["wood"], COLOURS["wood"])
     _add_layer(ground, plazas, Z["plaza"], COLOURS["plaza"])
     _add_layer(ground, streets, Z["street"], COLOURS["street"])
     _add_layer(water_mb, water, WATER_Z, COLOURS["water"])
@@ -169,4 +173,10 @@ def bake_ground(
         tr = tr.iloc[np.argsort(keys)[:MAX_TREES]]
         for oid, x, y in zip(tr["osm_id"], tr.geometry.x, tr.geometry.y, strict=True):
             _tree(trees, x - CITY_ORIGIN[0], y - CITY_ORIGIN[1], zlib.crc32(str(int(oid)).encode()))
+    wd.add_trees(
+        trees,
+        wd.tile_trees(
+            wooded, [plazas, road_geoms, buildings], osm["trees"].geometry, tile.bounds_l93
+        ),
+    )
     return {"ground": ground, "water": water_mb, "trees": trees}
