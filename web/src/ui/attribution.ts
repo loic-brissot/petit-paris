@@ -58,6 +58,10 @@ export const SOURCE_INFO: Record<string, { holder: HolderId; data: Text }> = {
     holder: "ign",
     data: { fr: "Hauteurs des bâtiments", en: "Building heights" },
   },
+  "ign-rge-alti": {
+    holder: "ign",
+    data: { fr: "Relief", en: "Terrain elevation" },
+  },
   "ign-admin-express": {
     holder: "ign",
     data: { fr: "Limites de Paris", en: "Paris boundary" },

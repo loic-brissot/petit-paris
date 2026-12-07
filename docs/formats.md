@@ -181,7 +181,7 @@ other layer's id. TTL 30 s, never cached by the browser.
 | `area.name` | string | Bake area (`paris`, `m1-slice`) |
 | `area.tiles` | string[] | Tiles with buildings, ground and movers, sorted by `(i, j)` |
 | `area.bounds` | `[xmin, ymin, xmax, ymax]`, optional | World bbox of the area polygon (Paris without the bake margin). The client clamps panning to it + 1 km. Absent: the extent of `area.tiles` |
-| `waterZ` | number ≤ 0, optional | Height (m) of the baked water surface. The client keeps its underlay below it. Absent in older builds: assume `-4` |
+| `waterZ` | number ≤ 0, optional | Height (m) of the baked water surface; with a `terrain` the water lies 4 m under the local ground, and this is the lowest of it. The client keeps its underlay below it. Absent in older builds: assume `-4` |
 | `terrain` | object, optional | The heightfield (§10): `{path, x0, y0, step, nx, ny, scale, datum}`. `path` is relative to the layer (`terrain/heights.bin`); `x0, y0` world coordinates of the south-west sample; `step` > 0 metres between samples; `nx, ny` ≥ 2 sample counts (must equal the file's header); `scale` > 0 metres per stored unit (`0.01`); `datum` the DTM altitude in metres that world `z = 0` stands for (informative: nothing reads it at runtime). Absent: flat world, `heightAt = 0` |
 | `sources[]` | `{id, fetched: YYYY-MM-DD, licence: SPDX-like}` | One per source this layer used, for attribution |
 | `tiles` | `{tileId: TileEntry}` | Exactly one entry per `area.tiles` |

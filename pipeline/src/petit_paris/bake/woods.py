@@ -14,8 +14,10 @@ import shapely
 from shapely.geometry import Polygon
 
 from ..geo import CITY_ORIGIN
+from . import drape
 from .buildings import srgb
-from .mesh import MeshBuilder, cap, walls
+from .mesh import MeshBuilder
+from .terrain import Terrain
 
 SPACING = 14.0  # m between trees
 JITTER = 0.18  # of the spacing, on each axis
@@ -131,8 +133,9 @@ def _rgba(rgb: np.ndarray, n: int) -> np.ndarray:
     return np.broadcast_to(np.append(c, 255).astype(np.uint8), (n, 3, 4))
 
 
-def add_trees(mb: MeshBuilder, pts: np.ndarray) -> None:
-    """One 8-triangle bipyramid per point, size and colour varying with its location."""
+def add_trees(mb: MeshBuilder, pts: np.ndarray, terrain: Terrain | None = None) -> None:
+    """One 8-triangle bipyramid per point, size and colour varying with its location, standing on
+    the terrain."""
     for x, y in pts:
         ix, iy = np.array([int(x // 1)]), np.array([int(y // 1)])
         size = 0.75 + 0.6 * _hash(ix, iy, 3)[0]  # 0.75 – 1.35
@@ -144,11 +147,21 @@ def add_trees(mb: MeshBuilder, pts: np.ndarray) -> None:
         verts[:4, 2] = (top + bot) * 0.5
         verts = verts + np.array([x - CITY_ORIGIN[0], y - CITY_ORIGIN[1], 0.0])
         tris = verts[_TRI]
+        mb.dz = float(drape.surface_at(terrain, x - CITY_ORIGIN[0], y - CITY_ORIGIN[1]))
         mb.add_flat(tris, _rgba(col, len(tris)))
+        mb.dz = 0.0
 
 
-def add_canopy(mb: MeshBuilder, woods: shapely.Geometry, simplify: float, min_area: float) -> None:
-    """LOD2 blobs: the wood shrunk and rounded, simplified hard, as a low flat-topped mass."""
+def add_canopy(
+    mb: MeshBuilder,
+    woods: shapely.Geometry,
+    simplify: float,
+    min_area: float,
+    terrain: Terrain | None = None,
+    cell: float = drape.LOD2_CELL,
+) -> None:
+    """LOD2 blobs: the wood shrunk and rounded, simplified hard, as a low flat-topped mass, as
+    high above the terrain as it is above the flat ground."""
     if woods.is_empty:
         return
     blob = shapely.simplify(
@@ -160,7 +173,7 @@ def add_canopy(mb: MeshBuilder, woods: shapely.Geometry, simplify: float, min_ar
         if p.geom_type != "Polygon" or p.area < min_area:
             continue
         lp = shapely.affinity.translate(p, -CITY_ORIGIN[0], -CITY_ORIGIN[1])
-        t = cap(lp, CANOPY_HEIGHT)
+        t = drape.cap(lp, CANOPY_HEIGHT, terrain, cell)
         mb.add_flat(t, _rgba(WOOD_COLOURS["canopy_top"], len(t)))
-        w, _ = walls(lp, 0.0, CANOPY_HEIGHT)
+        w = drape.walls(lp, terrain, CANOPY_HEIGHT, 0.0, max_edge=cell)
         mb.add_flat(w, _rgba(WOOD_COLOURS["canopy_wall"], len(w)))

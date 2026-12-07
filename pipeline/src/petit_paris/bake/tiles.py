@@ -19,6 +19,7 @@ from . import buildings as bld
 from .gltf import build_glb, pack_many
 from .ground import bake_ground as ground_meshes
 from .mesh import MeshBuilder
+from .terrain import load_terrain
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +71,13 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
     by_tile = {t: g for t, g in b.groupby("tile", sort=False)}
     points = {t: landmarks.point_heroes_in([t]) for t in ctx.area.tile_ids}
     todo = [t for t in ctx.area.tile_ids if t in by_tile or points[t]]
-    shared = {"by_tile": by_tile, "parts": parts, "points": points, "empty": b.iloc[:0]}
+    shared = {
+        "by_tile": by_tile,
+        "parts": parts,
+        "points": points,
+        "empty": b.iloc[:0],
+        "terrain": load_terrain(ctx),
+    }
     meshes = parallel_map(_building_meshes, todo, shared)
     raw: dict = {}
     tris: dict = {}
@@ -102,11 +109,11 @@ def bake_buildings(ctx: BakeContext) -> dict[str, list[TileStats]]:
 def _building_meshes(tile: str) -> dict:
     """lod0/lod1 groups of one tile: `buildings`, `landmarks` (Édifices remarquables, heroes)."""
     t = _SHARED["by_tile"].get(tile, _SHARED["empty"])
-    parts, points = _SHARED["parts"], _SHARED["points"][tile]
+    parts, points, terrain = _SHARED["parts"], _SHARED["points"][tile], _SHARED["terrain"]
     out = {}
     for kind, fn in (("lod0", bld.lod0), ("lod1", bld.lod1)):
-        lm = bld.add_point_heroes(MeshBuilder(), points)
-        mb = fn(t, parts=parts, landmarks_mb=lm) if len(t) else MeshBuilder()
+        lm = bld.add_point_heroes(MeshBuilder(), points, terrain)
+        mb = fn(t, parts=parts, landmarks_mb=lm, terrain=terrain) if len(t) else MeshBuilder()
         out[kind] = (
             {"buildings": mb.arrays(), "landmarks": lm.arrays()},
             mb.triangles + lm.triangles,
@@ -119,7 +126,7 @@ GROUND_LAYERS = ("roads", "water", "green", "plazas", "trees")
 
 def _ground_meshes(tile: str) -> tuple[dict, int]:
     osm, b = _SHARED["osm"], _SHARED["buildings"]
-    groups = ground_meshes(Tile.from_id(tile), osm, b.get(tile))
+    groups = ground_meshes(Tile.from_id(tile), osm, b.get(tile), _SHARED["terrain"])
     return {k: m.arrays() for k, m in groups.items()}, sum(m.triangles for m in groups.values())
 
 
@@ -129,7 +136,8 @@ def bake_ground(ctx: BakeContext) -> dict[str, TileStats]:
     b = gpd.read_parquet(ctx.work / "buildings.parquet")
     footprints = {t: g.geometry for t, g in b.groupby("tile", sort=False)}
     tiles = ctx.area.tile_ids
-    meshes = parallel_map(_ground_meshes, tiles, {"osm": osm, "buildings": footprints})
+    shared = {"osm": osm, "buildings": footprints, "terrain": load_terrain(ctx)}
+    meshes = parallel_map(_ground_meshes, tiles, shared)
     raw, tris = {}, {}
     for tile, (arrays, n) in zip(tiles, meshes, strict=True):
         path = ctx.out / "tiles" / tile / "ground.glb"

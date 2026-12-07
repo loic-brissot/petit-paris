@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from .. import paths
 from ..areas import Area
 from ..http import Fetched
-from . import gtfs, normalize, osm
+from . import dem, gtfs, normalize, osm
 from .sources import LAYER_SOURCES, SOURCES, SOURCES_BY_ID
 
 log = logging.getLogger(__name__)
@@ -46,6 +46,8 @@ def _normalize(area: Area, source_id: str, files: list[Fetched]) -> None:
             pass  # consumed by the buildings step
         case "ign-admin-express":
             _check_outline(files[0].path)
+        case "ign-rge-alti":
+            log.info("rge alti: %s", dem.normalize_dtm(area, w))
         case "osm":
             clip = osm.extract(files[0].path, area.bake_bbox_wgs84, w / "osm.pbf")
             for name, gdf in osm.read_osm(clip).items():

@@ -21,12 +21,17 @@ class MeshBuilder:
     col: list[np.ndarray] = field(default_factory=list)  # (n, 4) u8, linear rgb + seed
     idx: list[np.ndarray] = field(default_factory=list)  # (m, 3) u32
     count: int = 0
+    # Added to every vertex's z from now on: a building baked on a hill sets this to its base.
+    dz: float = 0.0
 
     def add(self, pos: np.ndarray, nrm: np.ndarray, col: np.ndarray, tris: np.ndarray) -> None:
         n = len(pos)
         if n == 0 or len(tris) == 0:
             return
-        self.pos.append(np.asarray(pos, np.float32))
+        pos = np.asarray(pos, np.float64)
+        if self.dz:
+            pos = pos + np.array([0.0, 0.0, self.dz])
+        self.pos.append(pos.astype(np.float32))
         self.nrm.append(np.asarray(nrm, np.float32))
         self.col.append(np.asarray(col, np.uint8))
         self.idx.append(np.asarray(tris, np.uint32).reshape(-1, 3) + self.count)
