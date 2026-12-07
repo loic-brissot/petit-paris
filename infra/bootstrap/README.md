@@ -50,22 +50,22 @@ region = eu-west-3
 `~/.aws/credentials` holds the long-term key under `[petit-paris-operator-longterm]` (step 3 below) and
 `login.sh` rewrites `[petit-paris-operator]` (temporary session). Nothing secret goes in the repo.
 
-## Migration from `personal-admin` (once, run by the user)
+## Migration from a general admin user (once, run by the user)
 
-Today `loic-brissot-admin` (profile `personal-admin`) applies this stack and is the `source_profile` of
-`petit-paris`. Do this in order, in `infra/bootstrap`:
+Before M2.1, a general-purpose admin IAM user (`<admin-user>`, profile `<admin-profile>`) applied this
+stack and was the `source_profile` of `petit-paris`. Do this in order, in `infra/bootstrap`:
 
-1. **Last apply with personal-admin.** The temporary `legacy_operator_arns` keeps it in the trust of
+1. **Last apply with the admin profile.** The temporary `legacy_operator_arns` keeps it in the trust of
    `petit-paris` (no MFA) until step 6, so nothing breaks half-way:
    ```bash
-   export AWS_PROFILE=personal-admin
+   export AWS_PROFILE=<admin-profile>
    terraform init -backend-config=backend.hcl
-   terraform plan -out=tfplan -var 'legacy_operator_arns=["arn:aws:iam::<account-id>:user/loic-brissot-admin"]'
+   terraform plan -out=tfplan -var 'legacy_operator_arns=["arn:aws:iam::<account-id>:user/<admin-user>"]'
    terraform apply tfplan
    ```
    It adds the operator user, its policy, the `petit-paris-admin` role and its policy, and updates the
    `petit-paris` trust policy and its policy (explicit deny on the admin role).
-2. **Enable a virtual MFA device** for the operator (still as personal-admin; the operator may not enrol
+2. **Enable a virtual MFA device** for the operator (still with the admin profile; the operator may not enrol
    one without MFA). Scan the QR code in an authenticator app:
    ```bash
    aws iam create-virtual-mfa-device --virtual-mfa-device-name petit-paris-operator \
@@ -89,14 +89,14 @@ Today `loic-brissot-admin` (profile `personal-admin`) applies this stack and is 
    AWS_PROFILE=petit-paris aws sts get-caller-identity        # assumed-role/petit-paris/...
    AWS_PROFILE=petit-paris-admin aws sts get-caller-identity  # assumed-role/petit-paris-admin/...
    (cd infra/bootstrap && AWS_PROFILE=petit-paris-admin terraform plan \
-     -var 'legacy_operator_arns=["arn:aws:iam::<account-id>:user/loic-brissot-admin"]')
+     -var 'legacy_operator_arns=["arn:aws:iam::<account-id>:user/<admin-user>"]')
    (cd infra/prod && AWS_PROFILE=petit-paris terraform plan)  # no changes
    ```
 6. **Drop the legacy trust**: `AWS_PROFILE=petit-paris-admin terraform apply` without the `-var`
-   (plan, review, apply). From now on `loic-brissot-admin` cannot assume `petit-paris`.
-7. **Deactivate, do not delete**, the access key of `loic-brissot-admin`
-   (`aws iam update-access-key --user-name loic-brissot-admin --access-key-id <id> --status Inactive`,
-   or in the console) and remove the `personal-admin` profile if it is only used for this project.
+   (plan, review, apply). From now on `<admin-user>` cannot assume `petit-paris`.
+7. **Deactivate, do not delete**, the admin user's access key
+   (`aws iam update-access-key --user-name <admin-user> --access-key-id <id> --status Inactive`,
+   or in the console) and remove the admin profile if it is only used for this project.
    Keep that user's console sign-in as the break-glass: nothing but an account admin can change
    `petit-paris-admin`, a lost MFA device, or a lost operator key.
 

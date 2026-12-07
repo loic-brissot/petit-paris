@@ -30,7 +30,7 @@ A stylised live-ish 3D Paris. Read before working:
 - Region `eu-west-3`. Profile `petit-paris` (least-privilege role) for `infra/prod`, profile
   `petit-paris-admin` for `infra/bootstrap`. Both assume a role as the IAM user `petit-paris-operator`
   behind MFA. When a command fails with `ExpiredToken`, ask the user to run `bash infra/login.sh`
-  (it needs their MFA code; never try to work around it). Do not use `personal-admin`.
+  (it needs their MFA code; never try to work around it). Never use any other AWS profile.
 - Run `bash lambdas/build.sh` before `terraform plan` in `infra/prod`, or the plan fails because
   the Lambda zips are missing.
 - Apply as plan → review → `terraform apply tfplan`. Never `-auto-approve`.
