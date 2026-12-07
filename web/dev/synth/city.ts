@@ -1085,6 +1085,43 @@ function moverFiles(
 
 // --- build ---------------------------------------------------------------------------------------
 
+// --- relief (opt-in: `SYNTH_TERRAIN=1 pnpm dev`) ------------------------------------------------
+
+/** A 100 m Gaussian hill (a stand-in for Montmartre) for checking what follows the terrain. */
+export const HILL = { x: 0, y: 400, sigma: 450, height: 100 };
+export const hillAt = (x: number, y: number): number =>
+  HILL.height *
+  Math.exp(-((x - HILL.x) ** 2 + (y - HILL.y) ** 2) / (2 * HILL.sigma ** 2));
+
+const TERRAIN = { x0: -1600, y0: -1100, step: 20, nx: 161, ny: 141 };
+
+/** `terrain/heights.bin` of the hill, and its manifest entry (docs/formats.md §10). */
+function terrainFiles(): { bin: Uint8Array; entry: object } {
+  const { x0, y0, step, nx, ny } = TERRAIN;
+  const delta = new Int16Array(nx * ny);
+  for (let j = 0; j < ny; j++) {
+    let prev = 0;
+    for (let i = 0; i < nx; i++) {
+      const cm = Math.round(hillAt(x0 + i * step, y0 + j * step) * 100);
+      delta[j * nx + i] = cm - prev;
+      prev = cm;
+    }
+  }
+  return {
+    bin: writeBin("PPTH", [{ u32: nx }, { u32: ny }], [delta]),
+    entry: { path: "terrain/heights.bin", ...TERRAIN, scale: 0.01, datum: 0 },
+  };
+}
+
+/** A baked mesh raised onto the hill (the real bake does this per tile; water stays level). */
+function lift(m: MeshData): MeshData {
+  if (m.name === "water") return m;
+  const position = m.position.slice();
+  for (let k = 0; k < position.length; k += 3)
+    position[k + 1]! += hillAt(position[k]!, -position[k + 2]!);
+  return { ...m, position };
+}
+
 export interface SynthBuild {
   build: string;
   files: Map<string, Uint8Array | string>;
@@ -1133,6 +1170,8 @@ export function synthBuild(
   const files = new Map<string, Uint8Array | string>();
   const tiles: string[] = [];
   for (const i of TILES_I) for (const j of TILES_J) tiles.push(`${i}_${j}`);
+  const relief = Boolean(process.env.SYNTH_TERRAIN);
+  const up = (m: MeshData): MeshData => (relief ? lift(m) : m);
   const all = blocks();
   const tileEntries: Record<
     string,
@@ -1149,15 +1188,15 @@ export function synthBuild(
       buildingsFor(b, 0, l0);
       buildingsFor(b, 1, l1);
     }
-    const lod0 = writeGlb([l0.mesh()], tile, "lod0");
-    const lod1 = writeGlb([l1.mesh()], tile, "lod1");
-    const groundMeshes = groundTile(ti, tj, all);
+    const lod0 = writeGlb([up(l0.mesh())], tile, "lod0");
+    const lod1 = writeGlb([up(l1.mesh())], tile, "lod1");
+    const groundMeshes = groundTile(ti, tj, all).map(up);
     const ground = writeGlb(groundMeshes, tile, "ground");
     const sid = supertileOf(tile);
     if (!lod2In.has(sid)) lod2In.set(sid, []);
     lod2In
       .get(sid)!
-      .push(l1.mesh(), ...groundMeshes.filter((m) => m.name !== "trees"));
+      .push(up(l1.mesh()), ...groundMeshes.filter((m) => m.name !== "trees"));
     files.set(`tiles/${tile}/lod0.glb`, lod0);
     files.set(`tiles/${tile}/lod1.glb`, lod1);
     files.set(`tiles/${tile}/ground.glb`, ground);
@@ -1201,7 +1240,7 @@ export function synthBuild(
         footprint: null,
         x: Math.round(park.cx * 100) / 100,
         y: Math.round(park.cy * 100) / 100,
-        z: 0,
+        z: relief ? Math.round(hillAt(park.cx, park.cy) * 100) / 100 : 0,
         yaw: 0.25,
         scale: 1,
       });
@@ -1234,6 +1273,7 @@ export function synthBuild(
       bounds: [BBOX.x0, BBOX.y0, BBOX.x1, BBOX.y1],
     },
     sources,
+    ...(relief ? { terrain: terrainFiles().entry } : {}),
     tiles: tileEntries,
     supertiles,
     landmarks,
@@ -1259,6 +1299,7 @@ export function synthBuild(
       tripHours: tr.tripHours,
     },
   };
+  if (relief) files.set("terrain/heights.bin", terrainFiles().bin);
   files.set("transit/manifest.json", JSON.stringify(transitManifest) + "\n");
   files.set("manifest.json", JSON.stringify(manifest) + "\n");
   // Vélib' stations: at street intersections, slice + margin.

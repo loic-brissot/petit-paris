@@ -5,7 +5,10 @@
 //   per mode f32[4 cap]        x, y, z (three.js space), heading (radians, 0 = −z, CCW from above)
 //            u32[cap]          stable mover id (follow / inspect)
 //            u8[cap] (pad 4)   variant: colour/shape index (car colour, route index…)
+//   (the sim adds the terrain height to y: positions in the buffer are absolute, docs/formats.md §1.1)
 //   stations u16[3 S] (pad 4)  Vélib' station fill: mech, ebike, docks (0xFFFF = unknown)
+
+import { heightAt, type Terrain } from "../data/formats/terrain";
 
 export const LAYERS = ["train", "car", "bike", "velib", "ped"] as const;
 export type Layer = (typeof LAYERS)[number];
@@ -93,12 +96,15 @@ export class LayerWriter {
     readonly layer: Layer,
     private readonly v: LayerViews,
     readonly cap = CAPS[layer],
+    /** Added under every instance: sources write z relative to the surface (formats.md §1.1). */
+    readonly terrain: Terrain | null = null,
   ) {}
 
   get full(): boolean {
     return this.n >= this.cap;
   }
 
+  /** `(x, y, z)` in three.js space; `y` is the height above the surface. */
   push(
     x: number,
     y: number,
@@ -111,7 +117,7 @@ export class LayerWriter {
     const k = this.n++;
     const xf = this.v.xf;
     xf[4 * k] = x;
-    xf[4 * k + 1] = y;
+    xf[4 * k + 1] = this.terrain ? y + heightAt(this.terrain, x, -z) : y;
     xf[4 * k + 2] = z;
     xf[4 * k + 3] = heading;
     this.v.id[k] = id;

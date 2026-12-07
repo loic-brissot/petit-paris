@@ -13,13 +13,35 @@ import {
   Vector2,
   Vector3,
 } from "three";
+import { heightAt, type Terrain } from "../data/formats/terrain";
 
 export const PITCH_MIN = 25;
 export const PITCH_MAX = 60;
 export const WIDTH_MIN = 150;
 export const WIDTH_MAX = 12000;
 const FRICTION = 4.5; // 1/s, inertia decay
-const GROUND = new Plane(new Vector3(0, 1, 0), 0);
+/** How fast the target settles onto the ground it moves over (1/s): no jitter on rough relief. */
+const GROUND_EASE = 8;
+/** The camera stays at least this far (m) above the ground under it. */
+export const CAMERA_CLEARANCE = 4;
+/** Fixed-point steps to find where a ray meets the terrain (the slope is far below the ray's). */
+const GROUND_STEPS = 5;
+
+/** `from` eased towards `to` over `dt` seconds (exponential, frame-rate independent). */
+export const easeTo = (from: number, to: number, dt: number): number =>
+  from + (to - from) * (1 - Math.exp(-GROUND_EASE * dt));
+
+/**
+ * Camera height (m) that keeps `clearance` above the terrain under `(x, z)` (three.js space),
+ * never lower than `y` itself. A flat world (null) is the plane y = 0.
+ */
+export const aboveGround = (
+  terrain: Terrain | null,
+  x: number,
+  y: number,
+  z: number,
+  clearance = CAMERA_CLEARANCE,
+): number => Math.max(y, heightAt(terrain, x, -z) + clearance);
 
 export interface Bounds {
   /** three.js x / z extents of the pannable area. */
@@ -83,8 +105,10 @@ export function arcPlan(
 
 export class CameraRig {
   readonly camera: PerspectiveCamera;
-  /** Target on the ground (three.js x, z). */
+  /** Target on the ground (three.js x, z; y follows the terrain, eased). */
   readonly target = new Vector3();
+  /** The ground under the target and the camera (null: flat, y = 0). */
+  terrain: Terrain | null = null;
   yaw = -0.35; // radians, 0 = looking north
   pitch = 45; // degrees above the horizon
   width = 1800; // metres across the view at the target
@@ -115,6 +139,7 @@ export class CameraRig {
     /** Called on arrival (not when the user interrupts). */
     done?: () => void;
   } | null = null;
+  private plane = new Plane(new Vector3(0, 1, 0), 0);
   private ray = new Raycaster();
   private ndc = new Vector2();
   private changed = true;
@@ -163,7 +188,14 @@ export class CameraRig {
     if (s.pitch !== undefined) this.pitch = s.pitch;
     if (s.width !== undefined) this.width = s.width;
     this.clamp();
+    // A jump (shared view, search, fly-to step) lands on the ground at once.
+    this.target.y = this.groundHere();
     this.changed = true;
+  }
+
+  /** Ground height under the target. */
+  private groundHere(): number {
+    return heightAt(this.terrain, this.target.x, -this.target.z);
   }
 
   /** Animate to a state over `dur` seconds, zooming straight. */
@@ -252,6 +284,12 @@ export class CameraRig {
         this.changed = true;
       }
     }
+    // Ease the target's height onto the terrain it has moved over.
+    const goal = this.groundHere();
+    if (Math.abs(goal - this.target.y) > 1e-3) {
+      this.target.y = easeTo(this.target.y, goal, dt);
+      this.changed = true;
+    } else this.target.y = goal;
     this.clamp();
     const moved = this.changed;
     this.place();
@@ -263,10 +301,13 @@ export class CameraRig {
     const d = this.distance();
     const p = MathUtils.degToRad(this.pitch);
     const c = this.camera;
+    const x = this.target.x - Math.sin(this.yaw) * Math.cos(p) * d;
+    const z = this.target.z + Math.cos(this.yaw) * Math.cos(p) * d;
+    // Never under the ground, even looking down a hill from its foot.
     c.position.set(
-      this.target.x - Math.sin(this.yaw) * Math.cos(p) * d,
-      Math.sin(p) * d,
-      this.target.z + Math.cos(this.yaw) * Math.cos(p) * d,
+      x,
+      aboveGround(this.terrain, x, this.target.y + Math.sin(p) * d, z),
+      z,
     );
     c.lookAt(this.target);
     c.near = Math.max(2, d * 0.05);
@@ -279,12 +320,11 @@ export class CameraRig {
     const b = this.bounds;
     this.target.x = MathUtils.clamp(this.target.x, b.minX, b.maxX);
     this.target.z = MathUtils.clamp(this.target.z, b.minZ, b.maxZ);
-    this.target.y = 0;
     this.pitch = MathUtils.clamp(this.pitch, PITCH_MIN, PITCH_MAX);
     this.width = MathUtils.clamp(this.width, WIDTH_MIN, WIDTH_MAX);
   }
 
-  /** Ground point under a client-space position, with the current camera. */
+  /** Ground point (on the terrain) under a client-space position, with the current camera. */
   groundAt(cx: number, cy: number, out = new Vector3()): Vector3 | null {
     const r = this.el.getBoundingClientRect();
     this.ndc.set(
@@ -293,7 +333,15 @@ export class CameraRig {
     );
     this.place();
     this.ray.setFromCamera(this.ndc, this.camera);
-    return this.ray.ray.intersectPlane(GROUND, out);
+    // Meet the ground by fixed point: intersect the plane at the last height, read the terrain there.
+    let h = this.target.y;
+    for (let i = 0; i < (this.terrain ? GROUND_STEPS : 1); i++) {
+      this.plane.constant = -h;
+      if (!this.ray.ray.intersectPlane(this.plane, out)) return null;
+      if (!this.terrain) break;
+      h = heightAt(this.terrain, out.x, -out.z);
+    }
+    return out;
   }
 
   private interacted(pan = true): void {

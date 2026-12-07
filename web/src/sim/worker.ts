@@ -45,6 +45,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   if (m.type === "init") {
     if (m.buffer) shared = views(m.buffer);
+    sim.terrain = m.terrain;
     ready = createSources(m.build, new Set(m.debug), post).then((ss) => {
       for (const s of ss) sim.add(s);
     });

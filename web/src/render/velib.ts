@@ -11,6 +11,7 @@ import {
   Quaternion,
   Vector3,
 } from "three";
+import { heightAt, type Terrain } from "../data/formats/terrain";
 import type { VelibStationInfo } from "../sim/protocol";
 import { VELIB } from "./palette";
 
@@ -25,6 +26,8 @@ const padLength = (capacity: number): number =>
 export class VelibLayer {
   readonly group = new Group();
   stations: VelibStationInfo[] = [];
+  /** Pads stand on the ground (formats.md §1.1: pad `z` is relative to the surface). */
+  terrain: Terrain | null = null;
   private pad: InstancedMesh | null = null;
   private mech: InstancedMesh | null = null;
   private ebike: InstancedMesh | null = null;
@@ -35,6 +38,8 @@ export class VelibLayer {
   private q = new Quaternion();
   private p = new Vector3();
   private s = new Vector3();
+  private tilt = new Quaternion();
+  private zAxis = new Vector3(0, 0, 1);
 
   constructor() {
     this.group.name = "velib";
@@ -97,8 +102,23 @@ export class VelibLayer {
       const yaw = st.yaw;
       this.q.setFromAxisAngle(this.p.set(0, 1, 0), yaw);
       const dir = this.s.set(Math.cos(yaw), 0, -Math.sin(yaw)).clone();
+      // The pad follows the slope along its long axis.
+      const ground = heightAt(this.terrain, st.px, st.py);
+      let slope = 0;
+      if (this.terrain) {
+        // World (east, north) of the long axis is (cos yaw, sin yaw).
+        const hx = (dir.x * L) / 2;
+        const hy = (-dir.z * L) / 2;
+        slope =
+          (heightAt(this.terrain, st.px + hx, st.py + hy) -
+            heightAt(this.terrain, st.px - hx, st.py - hy)) /
+          L;
+        this.q.multiply(
+          this.tilt.setFromAxisAngle(this.zAxis, Math.atan(slope)),
+        );
+      }
       // Pad.
-      this.p.set(st.px, 0, -st.py);
+      this.p.set(st.px, ground, -st.py);
       this.m.compose(this.p, this.q, this.s.set(L, 0.35 * k, 3 * k));
       this.pad.setMatrixAt(i, this.m);
       // Bars: share of the dock count, mech from one end, then ebike.
@@ -108,7 +128,11 @@ export class VelibLayer {
       const le = known ? (b / total) * L : 0;
       const bar = (mesh: InstancedMesh, from: number, len: number) => {
         const mid = -L / 2 + from + len / 2;
-        this.p.set(st.px + dir.x * mid, 0.3 * k, -st.py + dir.z * mid);
+        this.p.set(
+          st.px + dir.x * mid,
+          ground + slope * mid + 0.3 * k,
+          -st.py + dir.z * mid,
+        );
         this.m.compose(
           this.p,
           this.q,

@@ -1,6 +1,6 @@
 // Messages between the main thread (SimHost) and the sim worker.
 
-import type { Manifest } from "../data/formats";
+import type { Manifest, Terrain } from "../data/formats";
 import type { Layer } from "./layout";
 import type { FrameRequest, InspectInfo } from "./sim";
 
@@ -29,6 +29,8 @@ export type ToWorker =
       type: "init";
       build: BuildInfo;
       buffer: SharedArrayBuffer | null;
+      /** The decoded heightfield (copied once at start), null for a flat world. */
+      terrain: Terrain | null;
       debug: string[];
     }
   | { type: "frame"; req: FrameRequest; buffer?: ArrayBuffer }

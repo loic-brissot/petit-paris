@@ -2,7 +2,13 @@
 // The reference writers are the Python ones (pipeline/src/petit_paris/formats/); the TS readers
 // check whatever we produce here, so a mistake fails loudly in the browser.
 
-type Typed = Float32Array | Uint32Array | Int32Array | Uint16Array | Uint8Array;
+type Typed =
+  | Float32Array
+  | Int16Array
+  | Uint32Array
+  | Int32Array
+  | Uint16Array
+  | Uint8Array;
 
 const pad4 = (n: number): number => (n + 3) & ~3;
 
