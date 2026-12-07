@@ -37,7 +37,9 @@ ROAD_TAGS = (
 )
 RAIL_TAGS = ("railway", "name", "tunnel", "layer", "service", "usage")
 # Wooded polygons: trees are scattered inside them (bake/woods.py).
-WOODED = {("landuse", "forest"), ("natural", "wood")}
+# `natural=scrub` too: in the Bois it is young woodland and undergrowth (629 polygons in Boulogne,
+# 2026-12 extract), and leaving it bare punches clearings into the woods.
+WOODED = {("landuse", "forest"), ("natural", "wood"), ("natural", "scrub")}
 GREEN = {
     ("leisure", "park"),
     ("leisure", "garden"),
