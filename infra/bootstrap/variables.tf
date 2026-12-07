@@ -9,8 +9,8 @@ variable "github_repository" {
   default     = "loic-brissot/petit-paris"
 }
 
-variable "operator_arns" {
-  description = "IAM principals allowed to assume the petit-paris role. Defaults to the identity running this apply."
+variable "legacy_operator_arns" {
+  description = "Migration only: IAM principals that may still assume the petit-paris role without MFA. Leave empty once petit-paris-operator works (see README)."
   type        = list(string)
   default     = []
 }

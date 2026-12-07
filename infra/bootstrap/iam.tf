@@ -78,11 +78,34 @@ resource "aws_iam_policy" "boundary" {
 # ---------------------------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "petit_paris_trust" {
+  # The project operator, only with an MFA-backed session (infra/login.sh).
   statement {
-    actions = ["sts:AssumeRole", "sts:SetSourceIdentity"]
+    actions = ["sts:AssumeRole"]
     principals {
       type        = "AWS"
-      identifiers = local.operator_arns
+      identifiers = [aws_iam_user.operator.arn]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:MultiFactorAuthPresent"
+      values   = ["true"]
+    }
+    condition {
+      test     = "NumericLessThan"
+      variable = "aws:MultiFactorAuthAge"
+      values   = [tostring(local.mfa_max_age)]
+    }
+  }
+
+  # Migration only (see README): the previous operator, no MFA. Empty once the migration is done.
+  dynamic "statement" {
+    for_each = length(var.legacy_operator_arns) > 0 ? [1] : []
+    content {
+      actions = ["sts:AssumeRole", "sts:SetSourceIdentity"]
+      principals {
+        type        = "AWS"
+        identifiers = var.legacy_operator_arns
+      }
     }
   }
 }
@@ -190,6 +213,15 @@ data "aws_iam_policy_document" "petit_paris" {
     sid       = "Budgets"
     actions   = ["budgets:ViewBudget", "budgets:ModifyBudget", "budgets:ListTagsForResource", "budgets:TagResource", "budgets:UntagResource"]
     resources = ["arn:${local.partition}:budgets::${local.account_id}:budget/petit-paris-*"]
+  }
+
+  # petit-paris-admin matches role/petit-paris-*, so fence it off explicitly: only an account
+  # admin may change it (see access.tf).
+  statement {
+    sid       = "NeverTouchTheAdminRole"
+    effect    = "Deny"
+    actions   = ["iam:*"]
+    resources = [local.admin_role_arn]
   }
 
   statement {

@@ -1,13 +1,15 @@
 # infra/prod
 
 Hosting and (from M1) live feeds. Applied through the least-privilege `petit-paris` role created by
-`infra/bootstrap`, never with an admin profile.
+`infra/bootstrap`, never with an admin profile. The role is assumed by the `petit-paris-operator` user
+with MFA: run `bash infra/login.sh` (asks for a code, session lasts 12 h) whenever a command fails with
+`ExpiredToken`. The profiles are in [../bootstrap/README.md](../bootstrap/README.md):
 
 ```ini
 # ~/.aws/config
 [profile petit-paris]
 role_arn = arn:aws:iam::<account-id>:role/petit-paris
-source_profile = <your admin profile>
+source_profile = petit-paris-operator
 region = eu-west-3
 ```
 
@@ -30,7 +32,7 @@ gh secret set AWS_PUBLISH_ASSETS_ROLE_ARN --body "$(terraform output -raw ci_pub
 ## Secrets
 
 API keys are **not** managed by Terraform, so their values never reach the state file. Create them
-once with an admin profile, as an SSM `SecureString` under `/petit-paris/`:
+once with an account-admin (break-glass) profile, as an SSM `SecureString` under `/petit-paris/`:
 
 ```bash
 read -rs PRIM_KEY && aws ssm put-parameter --profile <admin> --region eu-west-3 \
