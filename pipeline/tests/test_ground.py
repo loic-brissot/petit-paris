@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import geopandas as gpd
 import numpy as np
+import shapely
 from shapely.geometry import LineString, Point, box
 
 from petit_paris.bake import gltf, ground
@@ -80,3 +81,63 @@ def test_tree_cap_and_glb():
     assert glb.validate_tile_gltf(glb.read_glb(packed)[0], "ground", TILE.id) == [
         "ground", "water", "trees",
     ]  # fmt: skip
+
+
+def _wood_osm(**kw):
+    o = _osm(**kw)
+    wood = box(X0 + 20, Y0 + 20, X0 + 480, Y0 + 180)  # south strip: the river is at Y0+200..300
+    o["green"] = gpd.GeoDataFrame(
+        {"osm_id": [4, 5], "wooded": [False, True]},
+        geometry=[o["green"].geometry.iloc[0], wood],
+        crs="EPSG:2154",
+    )
+    return o
+
+
+def _wood_points(g):
+    p = g["trees"].arrays()["position"]
+    return p[:, :2] + np.array(CITY_ORIGIN)
+
+
+def test_woods_scatter_respects_exclusions_and_is_stable():
+    o = _wood_osm(n_trees=0)
+    b = gpd.GeoSeries([box(X0 + 200, Y0 + 60, X0 + 240, Y0 + 100)], crs="EPSG:2154")
+    g = ground.bake_ground(TILE, o, b)
+    n = g["trees"].triangles
+    assert n > 20 * 8  # bipyramids of 8 triangles (and one lollipop street tree)
+    pts = _wood_points(g)
+    pts = pts[pts[:, 1] < Y0 + 400]  # drop the one OSM street tree left, at (450, 450)
+    assert pts[:, 0].min() >= X0 + 20 - 4 and pts[:, 1].max() <= Y0 + 180 + 4  # inside the wood
+    assert not ((pts[:, 0] > X0 + 203) & (pts[:, 0] < X0 + 237) & (pts[:, 1] > Y0 + 63)
+                & (pts[:, 1] < Y0 + 97)).any()  # no tree in the building  # fmt: skip
+    near_road = (
+        np.abs(pts[:, 0] - (X0 + 50)) < ground.STREET_WIDTH["primary"] / 2 - 2
+    )  # crowns reach ~3 m
+    assert not near_road.any()  # the primary road runs through the wood at x = X0 + 50
+    again = ground.bake_ground(TILE, o, b)
+    assert np.array_equal(g["trees"].arrays()["position"], again["trees"].arrays()["position"])
+    # Woodland ground is drawn, darker than lawn.
+    col = g["ground"].arrays()["color"][:, :3]
+    wood = np.round(ground.COLOURS["wood"] * 255).astype(np.uint8)
+    assert (col == wood).all(axis=1).any()
+    assert ground.COLOURS["wood"].sum() < ground.COLOURS["park"].sum()
+
+
+def test_woods_spacing_and_street_trees():
+    from petit_paris.bake import woods
+
+    area = box(X0, Y0, X1, Y1)
+    pts = woods.scatter(area, (X0, Y0, X1, Y1))
+    d = np.linalg.norm(pts[:, None] - pts[None], axis=2) + np.eye(len(pts)) * 1e9
+    assert d.min() >= woods.SPACING * 0.45  # no clumps
+    assert 1100 < len(pts) < 1900
+    # Seamless: the same global grid in the neighbouring tile.
+    nxt = woods.scatter(box(X1, Y0, X1 + 500, Y1), (X1, Y0, X1 + 500, Y1))
+    both = woods.scatter(box(X0, Y0, X1 + 500, Y1), (X0, Y0, X1 + 500, Y1))
+    assert len(both) == len(pts) + len(nxt)
+    street = np.array([pts[0]])
+    kept = woods.wood_trees(area, shapely.Polygon(), street, (X0, Y0, X1, Y1))
+    assert (
+        len(kept)
+        == len(pts) - (np.linalg.norm(pts - pts[0], axis=1) <= woods.STREET_TREE_GAP).sum()
+    )

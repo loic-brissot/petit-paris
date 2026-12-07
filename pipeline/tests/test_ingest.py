@@ -110,6 +110,8 @@ def test_read_osm():
     assert len(layers["rail"]) == 1 and layers["rail"].iloc[0]["tunnel"] == "yes"
     assert len(layers["water"]) == 1 and layers["water"].geometry.iloc[0].area > 10_000
     assert len(layers["trees"]) == 1
+    green = layers["green"]  # landuse=forest and natural=wood, both flagged as wooded
+    assert sorted(green["osm_id"]) == [106, 107] and green["wooded"].all()
     assert list(layers["pois"]["kind"]) == ["amenity=cafe"]
     part = layers["parts"].iloc[0]
     assert len(layers["parts"]) == 1 and part["osm_id"] == 103

@@ -75,3 +75,18 @@ def test_coarser_levels_shrink():
     tris = [st.supertile_groups(TILES, b, _osm(), None, lv)["buildings"].triangles
             for lv in st.LEVELS]  # fmt: skip
     assert tris[0] > 0 and all(np.diff(tris) <= 0)
+
+
+def test_wooded_supertile_gets_canopy_within_budget():
+    x0, y0 = I0 * TILE_SIZE, J0 * TILE_SIZE
+    o = _osm()
+    o["green"] = gpd.GeoDataFrame(
+        {"wooded": [True]},
+        geometry=[box(x0 + 100, y0 + 100, x0 + 1900, y0 + 1900)],
+        crs="EPSG:2154",
+    )
+    flat = st.supertile_groups(TILES, _city(), _osm(), None, st.LEVELS[0])["ground"]
+    groups = st.supertile_groups(TILES, _city(), o, None, st.LEVELS[0])
+    assert groups["ground"].triangles > flat.triangles
+    assert groups["ground"].arrays()["position"][:, 2].max() >= 6.0  # the canopy stands up
+    assert sum(m.triangles for m in groups.values()) <= st.LOD2_MAX_TRIANGLES
