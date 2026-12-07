@@ -181,7 +181,7 @@ pure-function determinism. Deterministic traffic-light cycles plus lane offsets 
   - `infra/bootstrap` (`petit-paris-admin` role since M2.1, once): state bucket, GitHub OIDC provider, permissions boundary, and the
     `petit-paris` role. That role applies `infra/prod` from a laptop and can only create roles named
     `petit-paris-*` that carry the boundary. It can't modify itself.
-  - CI gets one OIDC role per job, trusted only for `repo:loic-brissot/petit-paris:ref:refs/heads/main`.
+  - CI gets one OIDC role per job, trusted only for `repo:<owner>/petit-paris:ref:refs/heads/main` (immutable form, set in the git-ignored `terraform.tfvars`).
     M0 has `petit-paris-ci-deploy` (write `site/*`, invalidate CloudFront). A `petit-paris-ci-publish-assets`
     role (write `assets/*`) comes with the pipeline in M1. Terraform runs locally, not in CI.
   - One execution role per Lambda: `s3:PutObject` on `live/<feed>/*` only, `ssm:GetParameter` on its

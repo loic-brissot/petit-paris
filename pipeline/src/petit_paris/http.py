@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-USER_AGENT = "petit-paris-pipeline/0.1 (+https://github.com/loic-brissot/petit-paris)"
+USER_AGENT = "petit-paris-pipeline/0.1 (+https://d3euf3c9j7yuof.cloudfront.net)"
 CHUNK = 1 << 20
 
 
