@@ -160,7 +160,9 @@ pure-function determinism. Deterministic traffic-light cycles plus lane offsets 
   feed: `velib` (1 min), `weather` (15 min), later `prim` (~90 s, held under the 1,000/day quota).
   Road and bike counts are D-1, so the weekly pipeline in GitHub Actions refreshes them, not a Lambda.
 - **IAM (least privilege)**:
-  - `infra/bootstrap` (admin, once): state bucket, GitHub OIDC provider, permissions boundary, and the
+  - Operators use the `petit-paris-operator` IAM user, which can only assume the project roles, and
+    only with MFA (M2.1 I1).
+  - `infra/bootstrap` (`petit-paris-admin` role since M2.1, once): state bucket, GitHub OIDC provider, permissions boundary, and the
     `petit-paris` role. That role applies `infra/prod` from a laptop and can only create roles named
     `petit-paris-*` that carry the boundary. It can't modify itself.
   - CI gets one OIDC role per job, trusted only for `repo:loic-brissot/petit-paris:ref:refs/heads/main`.
@@ -218,6 +220,8 @@ petit-paris/
   mover meshes, Vélib' placement, landmark shapes, AZERTY. Lands before M2.
 - **M2, All of Paris (public launch)** ([plan](M2-PLAN.md)): all tiles, all metro/RER, tram (T2, T3a, T3b), city-wide sims, search/fly-to,
   mobile perf pass, attribution.
+- **M2.1, M2 feedback** ([plan](M2.1-PLAN.md)): relief from IGN RGE ALTI (2× exaggeration), trees
+  throughout the Bois, the whole Eiffel Tower sparkling, project-only AWS access behind MFA.
 - **M3, v1.x Real-time**: PRIM delay corrections + disruption ticker.
 - **Phase 2**: petite couronne, buses + Noctilien, Transilien + mainline (hero stations), then
   flights, Seine boats, stats overlays.
