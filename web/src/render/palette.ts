@@ -59,7 +59,7 @@ export const VELIB = { mech: "#4bb56a", ebike: "#3d8fd6" } as const;
 export const BIKE = "#e5874f";
 export const PED = ["#5d6b8a", "#c25d5d", "#e0a44a", "#5c9a7a", "#8a6ab0"];
 
-/** Night: warm window glow and street lights. */
-export const NIGHT = { window: "#ffcf7a", street: "#ffd59a" } as const;
+/** Night: warm window glow and sodium-amber street lights (the Eiffel sparkle is blue-white). */
+export const NIGHT = { window: "#ffcf7a", street: "#ffa640" } as const;
 
 export const INK = "#3b3440";
