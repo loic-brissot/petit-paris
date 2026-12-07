@@ -299,7 +299,7 @@ glTF 2.0 binary (`.glb`). The pipeline writes plain glTF and runs
   |---|---|---|
   | `buildings` | `lod*.glb` | Walls + roofs, colours from the era/roof palette (M1-PLAN §4) |
   | `landmarks` | `lod*.glb`, `landmark` | Optional. `Édifice remarquable` buildings and hero models, same attributes as `buildings`. Kept apart so the client can floodlight them at night and LOD1/LOD2 never merge them into blocks |
-  | `ground` | `ground.glb`, `lod2` | Paper, streets, parks, quays: colour per vertex. In `lod2`: one flat mesh |
+  | `ground` | `ground.glb`, `lod2` | Paper, streets, parks, quays: colour per vertex. In `lod2`: one mesh, flat except for the woods' canopy blobs (low flat-topped masses, about 7 m) |
   | `water` | `ground.glb`, `lod2` | The Seine; the client applies a ripple shader |
   | `trees` | `ground.glb` | Low-poly lollipop trees |
 

@@ -1,5 +1,6 @@
 """Woods (M2.1-PLAN W1): trees scattered inside OSM wooded polygons (`landuse=forest`,
-`natural=wood`; ingest flags them `wooded` in the `green` layer), and merged canopy blobs for LOD2.
+`natural=wood`, `natural=scrub`; ingest flags them `wooded` in the `green` layer), and merged
+canopy blobs for LOD2.
 
 The scatter is a jittered hexagonal grid anchored on Lambert-93 (0, 0), so a point depends only on
 its location: tiles agree on their seams and a rebake gives the same trees. Jitter
