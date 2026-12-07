@@ -102,6 +102,21 @@ export interface Transit {
   tripHours: Record<string, number[]>;
 }
 
+/** Optional `terrain` of the world manifest (formats.md §10). Absent: the world is flat. */
+export interface TerrainEntry {
+  /** `terrain/heights.bin`, relative to the world layer. */
+  path: string;
+  x0: number;
+  y0: number;
+  step: number;
+  nx: number;
+  ny: number;
+  /** Metres per stored unit (0.01: the file holds centimetres). */
+  scale: number;
+  /** Informative: DTM altitude (m) that is world `z = 0`. */
+  datum: number;
+}
+
 export interface WorldManifest {
   schema: number;
   build: string;
@@ -113,6 +128,8 @@ export interface WorldManifest {
   };
   /** Height of the water surface (m, ≤ 0). Absent in builds before M1.1: use `DEFAULT_WATER_Z`. */
   waterZ?: number;
+  /** Absent: flat world, `heightAt = 0`. */
+  terrain?: TerrainEntry;
   sources: Source[];
   tiles: Record<string, TileEntry>;
   /** Absent: no LOD2. */
@@ -204,6 +221,17 @@ export function parseWorldManifest(input: unknown): WorldManifest {
   }
   if (o.waterZ !== undefined && num(o.waterZ, "$.waterZ") > 0)
     throw fail("$.waterZ", "must be <= 0");
+  if (o.terrain !== undefined) {
+    const t = obj(o.terrain, "$.terrain");
+    str(t.path, "$.terrain.path");
+    for (const key of ["x0", "y0", "datum"]) num(t[key], `$.terrain.${key}`);
+    if (num(t.step, "$.terrain.step") <= 0)
+      throw fail("$.terrain.step", "must be > 0");
+    if (num(t.scale, "$.terrain.scale") <= 0)
+      throw fail("$.terrain.scale", "must be > 0");
+    int(t.nx, "$.terrain.nx", 2);
+    int(t.ny, "$.terrain.ny", 2);
+  }
   const areaTiles = arr(area.tiles, "$.area.tiles").map((t, k) =>
     str(t, `$.area.tiles[${k}]`, TILE_RE),
   );

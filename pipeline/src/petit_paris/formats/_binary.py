@@ -16,7 +16,7 @@ NONE_U8 = 0xFF
 NONE_U16 = 0xFFFF
 NONE_U32 = 0xFFFFFFFF
 
-_DTYPES = {"u8": "<u1", "u16": "<u2", "u32": "<u4", "i32": "<i4", "f32": "<f4"}
+_DTYPES = {"u8": "<u1", "i16": "<i2", "u16": "<u2", "u32": "<u4", "i32": "<i4", "f32": "<f4"}
 
 
 def _pad4(n: int) -> int:

@@ -32,6 +32,9 @@ import {
   readPeds,
   readShapes,
   readTrips,
+  heightAt,
+  readHeights,
+  readTerrain,
   readVelibPlacement,
   tripsPath,
   velibHistoryPath,
@@ -132,6 +135,44 @@ describe("binary fixtures", () => {
     expect(p.rate[1 * 72 + 2 * 24 + 10]).toBe(2 * 3 * 10 * 0.5);
   });
 
+  it("reads the terrain heightfield and heightAt", () => {
+    const entry = parseWorldManifest(text("manifest.json")).terrain!;
+    const t = readTerrain(bin("terrain/heights.bin"), entry);
+    const want = expected["terrain/heights.bin"] as unknown as {
+      nx: number;
+      ny: number;
+      heights: number[];
+      heightAt: [number, number, number][];
+    };
+    expect([t.nx, t.ny]).toEqual([want.nx, want.ny]);
+    expect(Array.from(t.heights)).toEqual(want.heights);
+    for (const [x, y, z] of want.heightAt)
+      expect(heightAt(t, x, y), `${x},${y}`).toBeCloseTo(z, 9);
+    expect(heightAt(t, -1180, -880)).toBeCloseTo(3, 9);
+    expect(heightAt(t, -1190, -900)).toBeCloseTo(0.5, 9);
+    expect(heightAt(t, -1170, -870)).toBeCloseTo(5.75, 9);
+    expect(heightAt(t, -9999, -9999)).toBe(0);
+    expect(heightAt(t, 9999, 9999)).toBeCloseTo(5, 9);
+    expect(heightAt(null, 123, -45)).toBe(0);
+    expect(() =>
+      readTerrain(bin("terrain/heights.bin"), { ...entry, nx: 4 }),
+    ).toThrow(/manifest says/);
+    expect(() =>
+      readHeights(new Uint8Array(bin("terrain/heights.bin")).slice(0, 52)),
+    ).toThrow();
+  });
+
+  it("accepts a world manifest without terrain", () => {
+    const w = JSON.parse(text("manifest.json"));
+    delete w.terrain;
+    expect(parseWorldManifest(w).terrain).toBeUndefined();
+    w.terrain = {
+      ...parseWorldManifest(text("manifest.json")).terrain,
+      step: 0,
+    };
+    expect(() => parseWorldManifest(w)).toThrow(/step/);
+  });
+
   it("reads the Vélib' placement", () => {
     const p = readVelibPlacement(bin("velib/placement.bin"));
     assertFields(p, expected["velib/placement.bin"]!);
@@ -226,7 +267,8 @@ describe("JSON fixtures", () => {
   it("reads schema 1 (legacy) as both layers", () => {
     const w = JSON.parse(text("manifest.json"));
     const t = JSON.parse(text("transit/manifest.json"));
-    for (const k of ["layer", "supertiles", "landmarks", "search"]) delete w[k];
+    for (const k of ["layer", "terrain", "supertiles", "landmarks", "search"])
+      delete w[k];
     const legacy = {
       ...w,
       schema: 1,

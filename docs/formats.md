@@ -20,8 +20,17 @@ under `fixtures/` runs both suites in pre-commit, so a writer/reader mismatch ca
 ### 1.1 Coordinates
 
 - **World space**: Lambert-93 (EPSG:2154) metres minus `CITY_ORIGIN = (652000, 6862000)` (see `geo.py` /
-  `geo.ts`). `x` east, `y` north, `z` up. `z = 0` is street level (the city is flat in M1); underground
-  is negative.
+  `geo.ts`). `x` east, `y` north, `z` up. Underground is negative.
+- **What `z` means** depends on who places the thing (M2.1):
+  - *Baked geometry* (tile, ground and supertile GLBs, landmark GLB vertices) is **absolute**: its
+    `z` is world `z`, the terrain included (§10). A landmark's manifest `z` is the absolute `z` of
+    its anchor.
+  - *Everything the client places* is **relative to the local surface**: the client adds
+    `heightAt(x, y)` (§10.2). That covers mover routes (§5), transit shape `z` (§4.3: a tunnel keeps
+    its depth under the hill), Vélib' pads (§8), station and search markers, the camera target.
+    `z = 0` is then street level.
+  - A world with no `terrain` in its manifest is **flat**: `heightAt = 0` everywhere, and the two
+    readings coincide (this was M1 and M2).
 - Binary formats (`.bin`) store world `(x, y[, z])` as above.
 - glTF tiles (§3) store **glTF / three.js space**: `(X, Y, Z) = (x, z, −y)`, i.e. Y-up, −Z is north.
 - Distances are metres, speeds m/s, angles are never stored.
@@ -93,11 +102,11 @@ All `.bin` files share one container layout:
   | `u32[n + 1]` | byte offsets into the bytes that follow, `off[0] = 0` |
   | `u8[off[n]]` | UTF-8 bytes (NFC, no NUL), then `0x00` padding to a multiple of 4 |
 
-- Dtypes: `u8 u16 u32 i32 f32` only (no 64-bit, so every section is 4-byte aligned and JS typed arrays
+- Dtypes: `u8 i16 u16 u32 i32 f32` only (no 64-bit, so every section is 4-byte aligned and JS typed arrays
   work). `f32` values are finite (no NaN / ±Inf).
 - Readers must accept an `ArrayBuffer` or a `Uint8Array` view; if the view's `byteOffset % 4 ≠ 0` they
   copy once, otherwise they are zero-copy.
-- Magic numbers: `PPSH` shapes, `PPTR` trips, `PPMR` mover routes, `PPPS` pedestrian spawns, `PPVP` Vélib' placement.
+- Magic numbers: `PPSH` shapes, `PPTR` trips, `PPMR` mover routes, `PPPS` pedestrian spawns, `PPVP` Vélib' placement, `PPTH` terrain heights.
 
 ### 1.6 Hosting
 
@@ -148,6 +157,8 @@ other layer's id. TTL 30 s, never cached by the browser.
   "build": "2026-12-08T05-00Z-1a2b3c4",
   "area": { "name": "paris", "tiles": ["1301_13722"], "bounds": [-8960.5, -6020.25, 9240.0, 5400.75] },
   "waterZ": -4,
+  "terrain": { "path": "terrain/heights.bin", "x0": -10000, "y0": -7000, "step": 20, "nx": 1000, "ny": 750,
+               "scale": 0.01, "datum": 30.5 },
   "sources": [{ "id": "apur-emprise-batie", "fetched": "2026-12-08", "licence": "ODbL-1.0" }],
   "tiles": { "1301_13722": { "buildings": ["lod0.glb", "lod1.glb"], "ground": "ground.glb", "bytes": 412345 } },
   "supertiles": { "325_3430": { "lod2": "lod2.glb", "bytes": 210345 } },
@@ -171,6 +182,7 @@ other layer's id. TTL 30 s, never cached by the browser.
 | `area.tiles` | string[] | Tiles with buildings, ground and movers, sorted by `(i, j)` |
 | `area.bounds` | `[xmin, ymin, xmax, ymax]`, optional | World bbox of the area polygon (Paris without the bake margin). The client clamps panning to it + 1 km. Absent: the extent of `area.tiles` |
 | `waterZ` | number ≤ 0, optional | Height (m) of the baked water surface. The client keeps its underlay below it. Absent in older builds: assume `-4` |
+| `terrain` | object, optional | The heightfield (§10): `{path, x0, y0, step, nx, ny, scale, datum}`. `path` is relative to the layer (`terrain/heights.bin`); `x0, y0` world coordinates of the south-west sample; `step` > 0 metres between samples; `nx, ny` ≥ 2 sample counts (must equal the file's header); `scale` > 0 metres per stored unit (`0.01`); `datum` the DTM altitude in metres that world `z = 0` stands for (informative: nothing reads it at runtime). Absent: flat world, `heightAt = 0` |
 | `sources[]` | `{id, fetched: YYYY-MM-DD, licence: SPDX-like}` | One per source this layer used, for attribution |
 | `tiles` | `{tileId: TileEntry}` | Exactly one entry per `area.tiles` |
 | `TileEntry.buildings` | string[] | Building GLBs, index = LOD (`[0]` finest). Relative to `tiles/{tile}/`. `[]` if the tile has no buildings |
@@ -622,3 +634,55 @@ Keys are not stored: the client folds `name` once on load, and folds the query t
 → replace every run of characters outside `[a-z0-9]` with one space → trim. Examples
 (`fixtures/expected.json` → `search/fold` has more): `Sacré-Cœur` → `sacre coeur`,
 `Saint-Germain-l'Auxerrois` → `saint germain l auxerrois`, `  Rue  d’Aboukir ` → `rue d aboukir`.
+
+## 10. Terrain
+
+A city-wide heightfield, so the ground has hills. Optional: a build without `terrain` in its manifest
+(§2.2) is flat and every reader must accept it. Baked by the world layer; the client loads it once.
+
+### 10.1 `terrain/heights.bin` — magic `PPTH`
+
+The path is the manifest's `terrain.path`. Header (16 bytes): magic, version, flags (`0`), then
+
+| Offset | Type | Field |
+|---|---|---|
+| 8 | `u32` | `nx`, samples per row (≥ 2) |
+| 12 | `u32` | `ny`, rows (≥ 2) |
+
+One section, `delta`: `i16[nx × ny]`, padded to a multiple of 4. Row-major, **row 0 is the southern
+row** (`y = y0`) and column 0 the western one (`x = x0`); sample `(i, j)` is at world
+`(x0 + i·step, y0 + j·step)`. The stored value is world `z` in **centimetres** (with `scale = 0.01`),
+absolute, after the terrain's exaggeration and datum shift. Each row is **delta-coded**: for row `j`,
+`delta[j][0] = h[j][0]` and `delta[j][i] = h[j][i] − h[j][i−1]` for `i ≥ 1`. Rows are independent.
+The decoded height `h` and every delta must fit `i16` (|z| ≤ 327.67 m); the writer rejects, the
+reader rejects a row that sums outside the range. Readers check the file length (§1.5) and, when
+given the manifest entry, that `nx`, `ny` match it.
+
+The grid should cover the area's bounds plus the bake margin, but readers do not check it: outside the
+grid `heightAt` clamps (below).
+
+### 10.2 `heightAt(x, y)` (normative, identical on both sides)
+
+World `z` in metres of the ground at world `(x, y)`; `h(i, j)` is the decoded value of sample `(i, j)`:
+
+```
+u = clamp((x − x0) / step, 0, nx − 1)        v = clamp((y − y0) / step, 0, ny − 1)
+i = min(⌊u⌋, nx − 2)                          j = min(⌊v⌋, ny − 2)
+fx = u − i                                    fy = v − j
+south = h(i, j)     · (1 − fx) + h(i+1, j)     · fx
+north = h(i, j + 1) · (1 − fx) + h(i+1, j + 1) · fx
+heightAt = (south · (1 − fy) + north · fy) · scale
+```
+
+All in IEEE double, evaluated in this order (so the two implementations agree to the last bit; the
+tests compare to 1e-9). Bilinear, **clamped at the edges**: outside the grid the height is that of the
+nearest edge point. A world with no `terrain` has `heightAt = 0`.
+
+| Side | Where |
+|---|---|
+| Python | `petit_paris.formats.terrain.height_at(terrain, x, y)` (`terrain=None`: 0), `read_terrain(data, entry)`, `write_heights(heights_cm)` |
+| TypeScript | `heightAt(terrain, x, y)` (`null`/`undefined`: 0), `readTerrain(input, entry)`, in `web/src/data/formats/terrain.ts` |
+
+`fixtures/terrain/heights.bin` is a 5 × 4 grid (`x0 = −1200, y0 = −900, step = 20`);
+`expected.json["terrain/heights.bin"]` holds its decoded `heights` (row-major, cm) and `heightAt`
+triples `[x, y, z]`, including clamped points, which both test suites check.

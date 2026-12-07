@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import glb, live, manifest, movers, search, transit, velib
+from . import glb, live, manifest, movers, search, terrain, transit, velib
 
 FIXTURES_DIR = Path(__file__).resolve().parents[4] / "fixtures"
 BUILD = "2026-12-08T05-00Z-1a2b3c4"  # world layer
@@ -529,6 +529,52 @@ def _expect_placement(p: velib.VelibPlacement) -> dict[str, Any]:
     return {"count": p.count, "ids": p.ids, "xy": _f32list(p.xy), "yaw": _f32list(p.yaw)}
 
 
+# --- terrain -------------------------------------------------------------------------------------
+
+# 5 x 4 samples, 20 m apart, from the south-west corner (-1200, -900); centimetres of world z.
+TERRAIN_ENTRY: manifest.TerrainEntry = {
+    "path": terrain.TERRAIN_PATH,
+    "x0": -1200.0,
+    "y0": -900.0,
+    "step": 20.0,
+    "nx": 5,
+    "ny": 4,
+    "scale": 0.01,
+    "datum": 30.5,
+}
+TERRAIN_HEIGHTS = np.array(
+    [
+        [0, 100, 250, 250, -50],
+        [200, 300, 500, 450, 100],
+        [400, 600, 900, 800, 300],
+        [600, 900, 1300, 1100, 500],
+    ],
+    np.int16,
+)
+# World (x, y) points for `height_at`: a sample, an edge midpoint, a cell centre, and clamped ones.
+TERRAIN_POINTS = [
+    (-1200.0, -900.0),
+    (-1190.0, -900.0),
+    (-1180.0, -880.0),
+    (-1170.0, -870.0),
+    (-1163.5, -851.25),
+    (-1000.0, -890.0),
+    (-5000.0, -5000.0),
+    (5000.0, 5000.0),
+    (-1300.0, -860.0),
+]
+
+
+def _expect_terrain() -> dict[str, Any]:
+    t = terrain.read_terrain(terrain.write_heights(TERRAIN_HEIGHTS), TERRAIN_ENTRY)
+    return {
+        "nx": t.nx,
+        "ny": t.ny,
+        "heights": _intlist(TERRAIN_HEIGHTS),
+        "heightAt": [[x, y, terrain.height_at(t, x, y)] for x, y in TERRAIN_POINTS],
+    }
+
+
 # --- search ------------------------------------------------------------------------------------
 
 SEARCH: list[search.Entry] = [
@@ -580,6 +626,9 @@ def build_fixtures() -> dict[str, bytes]:
     files[velib.PLACEMENT_PATH] = velib.write_placement(placement)
     expected[velib.PLACEMENT_PATH] = _expect_placement(placement)
 
+    files[terrain.TERRAIN_PATH] = terrain.write_heights(TERRAIN_HEIGHTS)
+    expected[terrain.TERRAIN_PATH] = _expect_terrain()
+
     building, ground = {"buildings": _building_mesh()}, _ground_meshes()
     files[f"tiles/{TILE}/lod0.glb"] = _build_glb("lod0", building, quantize=True)
     files[f"tiles/{TILE}/ground.glb"] = _build_glb("ground", ground, quantize=False)
@@ -610,6 +659,7 @@ def build_fixtures() -> dict[str, bytes]:
                 "bounds": [-1500.0, -1000.0, -1000.0, -500.0],
             },
             "waterZ": -4.0,
+            "terrain": TERRAIN_ENTRY,
             "sources": [{"id": "apur-emprise-batie", "fetched": DAY, "licence": "ODbL-1.0"}],
             "tiles": {
                 TILE: {"buildings": ["lod0.glb"], "ground": "ground.glb", "bytes": tile_bytes}
