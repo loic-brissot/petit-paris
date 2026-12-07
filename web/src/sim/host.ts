@@ -2,6 +2,7 @@
 // filled buffer to the renderer. Uses a SharedArrayBuffer when the page is cross-origin isolated,
 // else ping-pongs a transferred ArrayBuffer (same protocol, one copy either way).
 
+import type { Terrain } from "../data/formats/terrain";
 import type { Build } from "../data/source";
 import { allocate, type Layer, type Views, views } from "./layout";
 import type { FromWorker, ToWorker, VelibStationInfo } from "./protocol";
@@ -22,7 +23,11 @@ export class SimHost {
   /** Worker round trips per second (perf overlay). */
   frames = 0;
 
-  constructor(build: Build, debug: Set<string>) {
+  constructor(
+    build: Build,
+    debug: Set<string>,
+    terrain: Terrain | null = null,
+  ) {
     // `?debug=nosab` forces the transferable fallback.
     this.shared =
       typeof SharedArrayBuffer !== "undefined" &&
@@ -48,6 +53,7 @@ export class SimHost {
         manifest: build.manifest,
       },
       buffer: this.shared ? (this.buffer as SharedArrayBuffer) : null,
+      terrain,
       debug: [...debug],
     });
   }

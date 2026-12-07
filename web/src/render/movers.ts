@@ -22,6 +22,7 @@ import {
   Vector4,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { heightAt, type Terrain } from "../data/formats/terrain";
 import { CAPS, countOf, LAYERS, type Layer, type Views } from "../sim/layout";
 import {
   bicycle,
@@ -126,6 +127,8 @@ interface LayerSpec {
   /** Model scale as a function of the view width, so movers stay readable when zoomed out. */
   scale: (width: number) => number;
   glow?: number;
+  /** Pitched along the slope of the ground (vehicles and bikes; figures on foot stand upright). */
+  pitch?: boolean;
   /** Levels of detail: `geometry` near the camera, `low` further out, a point sprite beyond. */
   lod?: { low: () => BufferGeometry; walk: { rate: number; amp: number } };
 }
@@ -139,6 +142,7 @@ export const LAYER_SPECS: Record<Layer, LayerSpec> = {
     variants: [{ color: "#ffffff", sz: 90 }],
     scale: () => 1,
     glow: 0.55,
+    pitch: true,
   },
   car: {
     geometry: carGeometry,
@@ -149,11 +153,13 @@ export const LAYER_SPECS: Record<Layer, LayerSpec> = {
       { color: VAN, sy: 1.45, sz: 1.2 },
     ],
     scale: (w) => clamp(w / 450, 1, 3.2),
+    pitch: true,
   },
   bike: {
     geometry: bicycle,
     variants: [{ color: BIKE }],
     scale: (w) => clamp(w / 350, 1, 3.5),
+    pitch: true,
     lod: { low: bicycleLow, walk: { rate: 1.4, amp: 0.5 } },
   },
   velib: {
@@ -161,6 +167,7 @@ export const LAYER_SPECS: Record<Layer, LayerSpec> = {
     // 0 mechanical, 1 e-bike.
     variants: [{ color: VELIB.mech }, { color: VELIB.ebike }],
     scale: (w) => clamp(w / 350, 1.2, 4),
+    pitch: true,
     lod: { low: bicycleLow, walk: { rate: 1.4, amp: 0.5 } },
   },
   ped: {
@@ -207,14 +214,39 @@ export function nearCut(
   return max2;
 }
 
+/** Half the baseline (m) over which the slope under a vehicle is measured. */
+const PITCH_HALF = 2;
+
+/**
+ * Pitch (radians, positive = nose up) of a vehicle at three.js `(x, z)` facing `heading` on the
+ * terrain: the slope of the ground along its heading. 0 on a flat world.
+ */
+export function pitchAt(
+  terrain: Terrain | null,
+  x: number,
+  z: number,
+  heading: number,
+): number {
+  if (!terrain) return 0;
+  // Heading 0 faces north (three.js -z), CCW from above: east / north components of the facing.
+  const ex = -Math.sin(heading) * PITCH_HALF;
+  const ny = Math.cos(heading) * PITCH_HALF;
+  const rise =
+    heightAt(terrain, x + ex, -z + ny) - heightAt(terrain, x - ex, -z - ny);
+  return Math.atan2(rise, 2 * PITCH_HALF);
+}
+
 /** One draw call: instanced meshes, or a point cloud for the far level. */
 class InstanceSet {
   readonly geometry = new InstancedBufferGeometry();
   readonly xf: InstancedBufferAttribute;
   readonly variant: InstancedBufferAttribute;
   readonly phase: InstancedBufferAttribute;
+  readonly pitch: InstancedBufferAttribute;
   readonly mesh: Mesh;
   count = 0;
+  /** The ground to pitch on (null: upright). */
+  terrain: Terrain | null = null;
 
   constructor(
     base: BufferGeometry,
@@ -236,6 +268,11 @@ class InstanceSet {
       new Float32Array(cap),
       1,
     ).setUsage(DynamicDrawUsage);
+    this.pitch = new InstancedBufferAttribute(
+      new Float32Array(cap),
+      1,
+    ).setUsage(DynamicDrawUsage);
+    this.geometry.setAttribute("aPitch", this.pitch);
     this.geometry.setAttribute("aXf", this.xf);
     this.geometry.setAttribute("aVar", this.variant);
     this.geometry.setAttribute("aPh", this.phase);
@@ -262,10 +299,13 @@ class InstanceSet {
     // Golden-ratio hash of the stable id: each figure walks out of step.
     (this.phase.array as Float32Array)[i] =
       (Math.imul(ids[k]!, 2654435761) >>> 0) / 4294967296;
+    (this.pitch.array as Float32Array)[i] = this.terrain
+      ? pitchAt(this.terrain, a[4 * i]!, a[4 * i + 2]!, a[4 * i + 3]!)
+      : 0;
   }
 
   flush(): void {
-    for (const attr of [this.xf, this.variant, this.phase]) {
+    for (const attr of [this.xf, this.variant, this.phase, this.pitch]) {
       attr.clearUpdateRanges();
       attr.addUpdateRange(0, this.count * attr.itemSize);
       attr.needsUpdate = true;
@@ -390,6 +430,7 @@ class MoverLayer {
           attribute vec4 aXf;
           attribute float aVar;
           attribute float aPh;
+          attribute float aPitch;
           attribute float aTint;
           attribute vec3 aLimb;
           uniform vec4 uPal[${PALETTE_SIZE}];
@@ -400,6 +441,11 @@ class MoverLayer {
           vec3 yaw(vec3 p, float a) {
             float c = cos(a), s = sin(a);
             return vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+          }
+          // Nose up by a (the model is long along z, its front at -z).
+          vec3 tilt(vec3 p, float a) {
+            float c = cos(a), s = sin(a);
+            return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
           }
           // Swing a limb about the side axis through its pivot (weight 0 = rigid).
           vec3 swing(vec3 p, vec3 limb, float ang) {
@@ -412,7 +458,7 @@ class MoverLayer {
         .replace(
           "#include <beginnormal_vertex>",
           `${animated ? "float ang = sin((uTime * uRate + aPh) * 6.2831853) * uAmp;" : ""}
-          vec3 objectNormal = yaw(${animated ? "swing(normal, vec3(aLimb.x, 0.0, 0.0), ang)" : "normal"}, aXf.w);`,
+          vec3 objectNormal = yaw(tilt(${animated ? "swing(normal, vec3(aLimb.x, 0.0, 0.0), ang)" : "normal"}, aPitch), aXf.w);`,
         )
         .replace(
           "#include <begin_vertex>",
@@ -421,7 +467,7 @@ class MoverLayer {
           vec2 shape = uShape[vi];
           vec3 p0 = ${animated ? "swing(position, aLimb, ang)" : "position"};
           vec3 p = p0 * vec3(1.0, shape.x, shape.y);
-          vec3 transformed = yaw(p * uScale, aXf.w) + aXf.xyz;
+          vec3 transformed = yaw(tilt(p * uScale, aPitch), aXf.w) + aXf.xyz;
           vTint = mix(color, pal.rgb, aTint);
           vGlow = pal.w;`,
         );
@@ -585,6 +631,16 @@ export class Movers {
     this.focus.copy(target);
     this.lodNear = lodNear;
     this.lodTier = tier;
+  }
+
+  /** The ground the movers stand on: vehicles and bikes pitch along its slope (null: flat). */
+  set terrain(t: Terrain | null) {
+    for (const l of LAYERS) {
+      const L = this.layers[l];
+      if (!L.spec.pitch) continue;
+      L.near.terrain = t;
+      if (L.low) L.low.terrain = t;
+    }
   }
 
   /** Full-mesh radius now (m). */

@@ -17,6 +17,7 @@ import {
   loadBuild,
   PausedError,
 } from "./data/source";
+import { loadTerrain } from "./data/terrain";
 import { tileBox, TileStreamer } from "./data/tiles";
 import { t } from "./i18n";
 import {
@@ -62,6 +63,9 @@ world.setTier(auto ? guessTier(gpu) : (choice as Tier));
 async function boot(): Promise<void> {
   const build = await loadBuild(config.data);
   world.setWaterZ(build.manifest.waterZ ?? DEFAULT_WATER_Z);
+  // The ground's height, before anything is placed on it (flat when the build has no terrain).
+  const terrain = await loadTerrain(build.manifest, build.root, fetchBin);
+  world.rig.terrain = terrain;
   const tiles = new TileStreamer(build);
   tiles.lodNear = world.settings.lodNear;
   // GPU memory for meshes: about 150 MB on phones (M2-PLAN §3), more on desktops.
@@ -135,11 +139,13 @@ async function boot(): Promise<void> {
   );
 
   // Movers: the worker computes every transform for the sim time; we copy them into instances.
-  const sim = new SimHost(build, config.debug);
+  const sim = new SimHost(build, config.debug, terrain);
   const movers = new Movers();
+  movers.terrain = terrain;
   world.scene.add(movers.group);
   // Vélib' stations: the worker sends the stations in view once, then their fill every frame.
   const velib = new VelibLayer();
+  velib.terrain = terrain;
   world.scene.add(velib.group);
   sim.onVelibStations = (st) => velib.setStations(st);
   sim.onFrame = (v) => {
@@ -160,6 +166,7 @@ async function boot(): Promise<void> {
 
   // Metro / RER: x-ray layer (tunnels, stations) + train palette from the routes.
   const transit = new TransitLayer();
+  transit.terrain = terrain;
   world.scene.add(transit.group);
   transit
     .load(build)

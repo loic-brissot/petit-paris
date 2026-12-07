@@ -31,6 +31,8 @@ import {
   type Route,
   type Shapes,
   type Station,
+  type Terrain,
+  heightAt,
   TRANSIT_MODES,
   type TransitMode,
   parseRoutes,
@@ -221,18 +223,26 @@ export function addRibbon(
 
 // --- shapes → runs -------------------------------------------------------------------------------
 
-/** Underground runs of a shape (z < 0), as three.js points 1.6 m above the track. */
-export function undergroundRuns(sh: Shapes, k: number): Vector3[][] {
+/**
+ * Underground runs of a shape (z < 0), as three.js points 1.6 m above the track. Shape `z` is
+ * relative to the surface (formats.md §1.1), so a run keeps its depth under the terrain.
+ */
+export function undergroundRuns(
+  sh: Shapes,
+  k: number,
+  terrain: Terrain | null = null,
+): Vector3[][] {
   const runs: Vector3[][] = [];
   let cur: Vector3[] = [];
   for (let v = sh.vertexOffset[k]!; v < sh.vertexOffset[k + 1]!; v++) {
     const x = sh.xyz[3 * v]!;
     const y = sh.xyz[3 * v + 1]!;
     const z = sh.xyz[3 * v + 2]!;
-    if (z < -0.5) cur.push(new Vector3(x, z + 1.6, -y));
+    const up = z + 1.6 + heightAt(terrain, x, y);
+    if (z < -0.5) cur.push(new Vector3(x, up, -y));
     else if (cur.length) {
       // Close the run at the portal.
-      cur.push(new Vector3(x, z + 1.6, -y));
+      cur.push(new Vector3(x, up, -y));
       runs.push(cur);
       cur = [];
     }
@@ -343,6 +353,8 @@ export class TransitLayer {
     rer: [],
     tram: [],
   };
+  /** The ground everything here is placed on (null: flat). Set before `load`. */
+  terrain: Terrain | null = null;
   private tunnels: Mesh | null = null;
   private rails: Mesh | null = null;
 
@@ -381,7 +393,7 @@ export class TransitLayer {
       const route = this.routes[shapes.route[k]!];
       if (!route || route.mode === "tram") continue;
       const color = new Color(route.color);
-      for (const run of undergroundRuns(shapes, k)) {
+      for (const run of undergroundRuns(shapes, k, this.terrain)) {
         const a = run[0]!;
         const b = run[run.length - 1]!;
         const key = (p: Vector3, q: Vector3) =>
@@ -419,9 +431,12 @@ export class TransitLayer {
     const bedStrip = newStrip();
     const railStrip = newStrip();
     for (const b of beds) {
-      const pts = b.pts.map(([x, y]) => new Vector3(x, BED_Y, -y));
+      const ground = b.pts.map(([x, y]) => heightAt(this.terrain, x, y));
+      const pts = b.pts.map(
+        ([x, y], i) => new Vector3(x, ground[i]! + BED_Y, -y),
+      );
       addRibbon(bedStrip, pts, BED_HALF, b.grass ? grass : paved);
-      const top = pts.map((p) => new Vector3(p.x, RAIL_Y, p.z));
+      const top = pts.map((p, i) => new Vector3(p.x, ground[i]! + RAIL_Y, p.z));
       for (const track of [-TRACK_SPACING / 2, TRACK_SPACING / 2])
         for (const r of [-RAIL_GAUGE / 2, RAIL_GAUGE / 2])
           addRibbon(railStrip, top, 0.05, rail, track + r);
@@ -505,7 +520,11 @@ export class TransitLayer {
         const side = mode === "tram" ? PLATFORM_OFFSET / l : 0;
         const px = s.x - dir[1] * side;
         const py = s.y + dir[0] * side;
-        m.compose(new Vector3(px, y, -py), q, one);
+        m.compose(
+          new Vector3(px, y + heightAt(this.terrain, px, py), -py),
+          q,
+          one,
+        );
         mesh.setMatrixAt(i, m);
       });
       mesh.name = `stations-${mode}`;

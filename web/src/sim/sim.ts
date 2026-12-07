@@ -1,6 +1,7 @@
 // The simulation core run by the worker: every source writes its movers for time `t` into the
 // transform buffer. Sources are pure functions of (t, data), so the same t gives the same city.
 
+import type { Terrain } from "../data/formats/terrain";
 import { CAPS, LAYERS, type Layer, LayerWriter, type Views } from "./layout";
 
 export interface FrameRequest {
@@ -39,6 +40,8 @@ export const headingOf = (dxEast: number, dyNorth: number): number =>
 export class Sim {
   readonly sources: SimSource[] = [];
   private seq = 0;
+  /** The ground the movers stand on (absent: flat). */
+  terrain: Terrain | null = null;
 
   add(s: SimSource): void {
     this.sources.push(s);
@@ -46,7 +49,8 @@ export class Sim {
 
   frame(req: FrameRequest, v: Views): void {
     const out = {} as Record<Layer, LayerWriter>;
-    for (const l of LAYERS) out[l] = new LayerWriter(l, v.layers[l], CAPS[l]);
+    for (const l of LAYERS)
+      out[l] = new LayerWriter(l, v.layers[l], CAPS[l], this.terrain);
     for (const s of this.sources) {
       try {
         s.write(req, out, v);
