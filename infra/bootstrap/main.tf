@@ -2,13 +2,13 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  account_id    = data.aws_caller_identity.current.account_id
-  partition     = data.aws_partition.current.partition
-  operator_arns = length(var.operator_arns) > 0 ? var.operator_arns : [data.aws_caller_identity.current.arn]
+  account_id = data.aws_caller_identity.current.account_id
+  partition  = data.aws_partition.current.partition
 
   state_bucket   = "petit-paris-tfstate-${local.account_id}"
   project_bucket = "arn:${local.partition}:s3:::petit-paris-web-${local.account_id}"
   project_roles  = "arn:${local.partition}:iam::${local.account_id}:role/petit-paris-*"
+  admin_role_arn = "arn:${local.partition}:iam::${local.account_id}:role/petit-paris-admin"
   boundary_arn   = "arn:${local.partition}:iam::${local.account_id}:policy/petit-paris-boundary"
 }
 

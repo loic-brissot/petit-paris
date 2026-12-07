@@ -52,7 +52,7 @@ Never bypass hooks with `--no-verify`. If a hook is wrong, fix the hook in its o
 | `web/` | Vite + TypeScript + Three.js client |
 | `pipeline/` | Python (uv) data pipeline: ingest open data, bake tiles and timelines |
 | `lambdas/` | Python live-feed functions (from M1) |
-| `infra/bootstrap/` | One-time AWS setup, applied by an admin: state bucket, GitHub OIDC, `petit-paris` role |
+| `infra/bootstrap/` | AWS account setup, applied through `petit-paris-admin`: state bucket, GitHub OIDC, operator user, `petit-paris` and `petit-paris-admin` roles |
 | `infra/prod/` | Hosting and feeds, applied through the `petit-paris` role |
 | `fixtures/` | Golden data-format fixtures read by both pytest and vitest (see [docs/formats.md](docs/formats.md)) |
 | `docs/` | Scope, decisions, data notes, [data formats](docs/formats.md) |
@@ -61,6 +61,10 @@ Never bypass hooks with `--no-verify`. If a hook is wrong, fix the hook in its o
 
 Never commit secrets. API keys (e.g. PRIM) live in AWS SSM Parameter Store under `/petit-paris/`.
 For local development, use a git-ignored `.env.local`. `gitleaks` runs on every commit.
+
+AWS access is the IAM user `petit-paris-operator` with MFA: run `bash infra/login.sh` (asks for a code,
+valid 12 h) and use the profiles `petit-paris` (`infra/prod`) and `petit-paris-admin` (`infra/bootstrap`).
+Setup: [infra/bootstrap/README.md](infra/bootstrap/README.md).
 
 ## Data and licences
 
