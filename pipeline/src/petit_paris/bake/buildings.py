@@ -25,6 +25,11 @@ from .. import landmarks
 from ..geo import CITY_ORIGIN
 from .mesh import MeshBuilder, band, cap, edges, inset, walls
 from .roofs import make_roof, part_mesh
+from .terrain import Terrain, heights_at
+
+# On a terrain a building stands at the lowest ground under its footprint, and its walls go this far
+# below it, so the uphill side sinks into the slope instead of leaving a gap.
+SINK = 0.5
 
 
 def srgb(hex_: str) -> np.ndarray:
@@ -183,10 +188,19 @@ def add_building(
 PARTY_PROBE = 0.5  # m outward from a wall's midpoint to find the neighbour it is built against
 
 
-def party_wall_heights(polys: list[Polygon], heights: np.ndarray) -> list[np.ndarray]:
+def base_of(poly: Polygon, terrain: Terrain | None) -> float:
+    """World z a footprint stands on: the lowest ground under its vertices (0 on a flat world)."""
+    if terrain is None:
+        return 0.0
+    xy = np.asarray(poly.exterior.coords)
+    return float(heights_at(terrain, xy[:, 0], xy[:, 1]).min())
+
+
+def party_wall_heights(polys: list[Polygon], heights: np.ndarray, empty: float = 0.0
+                       ) -> list[np.ndarray]:  # fmt: skip
     """For each polygon, per edge: the height of the neighbour footprint just outside that edge
-    (0 if none). Paris blocks are continuous rows: the shared walls are hidden up to the lower
-    roof, which saves ~40 % of the wall geometry."""
+    (`empty` if none). Paris blocks are continuous rows: the shared walls are hidden up to the lower
+    roof, which saves ~40 % of the wall geometry. `heights` may be absolute (on a terrain)."""
     tree = shapely.STRtree(polys)
     probes, owner, sizes = [], [], []
     for k, p in enumerate(polys):
@@ -201,7 +215,7 @@ def party_wall_heights(polys: list[Polygon], heights: np.ndarray) -> list[np.nda
         return []
     pts = shapely.points(np.concatenate(probes))
     own = np.concatenate(owner)
-    base = np.zeros(len(pts))
+    base = np.full(len(pts), float(empty))
     pi, gi = tree.query(pts, predicate="within")
     ok = gi != own[pi]
     np.maximum.at(base, pi[ok], heights[gi[ok]])
@@ -333,12 +347,19 @@ def add_landmark(mb: MeshBuilder, poly: Polygon, row, parts: list[dict], claimed
         add_building(mb, g, h_med, row.roof, wall, roof_colour(row.roof, row.roof_mat), seed_byte)
 
 
-def add_point_heroes(mb: MeshBuilder, heroes: list[landmarks.Hero]) -> MeshBuilder:
-    """Point heroes (`landmarks.POINT_HEROES`): at their own point, replacing no footprint."""
+def add_point_heroes(mb: MeshBuilder, heroes: list[landmarks.Hero],
+                     terrain: Terrain | None = None) -> MeshBuilder:  # fmt: skip
+    """Point heroes (`landmarks.POINT_HEROES`): at their own point, replacing no footprint. On a
+    terrain a hero stands at the lowest ground within 20 m of its point."""
     for h in heroes:
         sb = zlib.crc32(h.key.encode()) % 256
+        x, y = h.l93()
+        x, y = x - CITY_ORIGIN[0], y - CITY_ORIGIN[1]
+        ring_x, ring_y = [x, x + 20, x - 20, x, x], [y, y, y, y + 20, y - 20]
+        mb.dz = float(heights_at(terrain, ring_x, ring_y).min()) - (SINK if terrain else 0.0)
         for tris, material in h.point_pieces():
             mb.add_flat(tris, rgba(HERO_MATERIALS[material], sb, np.ones(tris.shape[:2])))
+        mb.dz = 0.0
     return mb
 
 
@@ -352,9 +373,11 @@ def _add_part(mb, poly, z0, eave, roof, wall_rgb, seed_byte, wall_base, focus=No
 
 def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
          parts: gpd.GeoDataFrame | Assigned | None = None,
-         landmarks_mb: MeshBuilder | None = None) -> MeshBuilder:  # fmt: skip
+         landmarks_mb: MeshBuilder | None = None,
+         terrain: Terrain | None = None) -> MeshBuilder:  # fmt: skip
     """Full-detail buildings. Landmarks go to `landmarks_mb` if given (the `landmarks` group),
-    else into the returned mesh."""
+    else into the returned mesh. With a `terrain` each building stands at its footprint's lowest
+    ground, walls going `SINK` below."""
     rows, polys = [], []
     for b in buildings.itertuples():
         poly = _local(b.geometry).simplify(simplify, preserve_topology=True)
@@ -368,17 +391,26 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
     claimed = claimed_union(lm_parts)
     heroes = landmarks.match(buildings)
     # A landmark's roofline is uneven: it never hides the walls of its neighbours.
-    heights = np.array([0.0 if m else float(b.height) for b, m in zip(rows, is_lm, strict=True)])
-    bases = party_wall_heights(polys, heights)
+    # On a terrain, roof heights are absolute so a neighbour's roof is compared with the right wall.
+    floor = np.array([base_of(p, terrain) for p in polys])
+    none = -np.inf if terrain else 0.0
+    tops = np.array([none if m else z + float(b.height)
+                     for b, m, z in zip(rows, is_lm, floor, strict=True)])  # fmt: skip
+    bases = party_wall_heights(polys, tops, empty=none)
+    sink = SINK if terrain else 0.0
     mb = MeshBuilder()
     lmb = landmarks_mb if landmarks_mb is not None else mb
-    for b, poly, base, m in zip(rows, polys, bases, is_lm, strict=True):
+    for b, poly, party, z, m in zip(rows, polys, bases, floor, is_lm, strict=True):
         if m:
             focus = (poly.centroid.x, poly.centroid.y)
             ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus)
-            add_landmark(lmb, poly, b, ps, claimed, base, seed(b.id), heroes.get(int(b.id)))
+            lmb.dz = z - sink
+            add_landmark(lmb, poly, b, ps, claimed, np.maximum(party - lmb.dz, 0.0),
+                         seed(b.id), heroes.get(int(b.id)))  # fmt: skip
+            lmb.dz = 0.0
             continue
         period = period_of(b.period)
+        mb.dz = z
         add_building(
             mb,
             poly,
@@ -387,8 +419,9 @@ def lod0(buildings: gpd.GeoDataFrame, simplify: float = 0.35,
             wall_colour(period, b.tissu),
             roof_colour(b.roof, b.roof_mat),
             seed(b.id),
-            base,
+            np.maximum(party - z, -sink),
         )
+        mb.dz = 0.0
     return mb
 
 
@@ -426,7 +459,8 @@ def blocks(buildings: gpd.GeoDataFrame, gap: float = 0.6) -> list[dict]:
 
 def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
          parts: gpd.GeoDataFrame | Assigned | None = None,
-         landmarks_mb: MeshBuilder | None = None) -> MeshBuilder:  # fmt: skip
+         landmarks_mb: MeshBuilder | None = None,
+         terrain: Terrain | None = None) -> MeshBuilder:  # fmt: skip
     """Blocks; landmarks as `lod0` places them."""
     mb = MeshBuilder()
     lm_mask = landmark_mask(buildings)
@@ -439,10 +473,21 @@ def lod1(buildings: gpd.GeoDataFrame, simplify: float = 2.0,
             poly = Polygon(poly.exterior, [r for r in poly.interiors if Polygon(r).area > 150])
             w = wall_colour(blk["period"], blk["tissu"])
             r = roof_colour(blk["roof"], blk["roof_mat"])
-            add_building(mb, poly, blk["height"], "flat", w, r, seed(blk["id"]))
+            add_block(mb, poly, blk["height"], w, r, seed(blk["id"]), terrain)
     # Landmarks keep their own silhouette: coarser outline, small parts dropped.
-    landmark_mesh(buildings, parts, mb=landmarks_mb if landmarks_mb is not None else mb)
+    landmark_mesh(buildings, parts, mb=landmarks_mb if landmarks_mb is not None else mb,
+                  terrain=terrain)  # fmt: skip
     return mb
+
+
+def add_block(mb: MeshBuilder, poly: Polygon, height: float, wall_rgb, roof_rgb, seed_byte: int,
+              terrain: Terrain | None) -> None:  # fmt: skip
+    """A merged block (LOD1, LOD2): flat roof, standing on the lowest ground under its outline."""
+    z = base_of(poly, terrain)
+    mb.dz = z
+    add_building(mb, poly, height, "flat", wall_rgb, roof_rgb, seed_byte,
+                 -SINK if terrain else 0.0)  # fmt: skip
+    mb.dz = 0.0
 
 
 def landmark_mesh(
@@ -451,6 +496,7 @@ def landmark_mesh(
     simplify: float = LOD1_LANDMARK_SIMPLIFY,
     min_part_area: float = LOD1_MIN_PART_AREA,
     mb: MeshBuilder | None = None,
+    terrain: Terrain | None = None,
 ) -> MeshBuilder:
     """The landmarks among `buildings` at LOD1 detail (coarser outline, small parts dropped), as
     LOD1 and LOD2 draw them: never merged into blocks."""
@@ -468,5 +514,7 @@ def landmark_mesh(
         focus = (poly.centroid.x, poly.centroid.y)
         ps = landmark_parts(lm_parts.get(b.Index, []), float(b.height), focus, simplify,
                             min_part_area)  # fmt: skip
+        mb.dz = base_of(poly, terrain) - (SINK if terrain else 0.0)
         add_landmark(mb, poly, b, ps, claimed, 0.0, seed(b.id), heroes.get(int(b.id)))
+        mb.dz = 0.0
     return mb

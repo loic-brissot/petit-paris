@@ -23,7 +23,7 @@ from ..formats.manifest import (
 from ..formats.search import SEARCH_PATH
 from ..ingest.sources import LAYER_SOURCES
 from . import LAYER_STAGES, BakeContext
-from .ground import WATER_Z
+from .terrain import load_water_z, terrain_entry
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ def build_world_manifest(ctx: BakeContext) -> WorldManifest:
         "layer": "world",
         "build": ctx.build,
         "area": area,  # type: ignore[typeddict-item]
-        "waterZ": WATER_Z,
+        "waterZ": load_water_z(ctx),
         "sources": _sources(ctx, "world"),
         "tiles": tiles,  # type: ignore[typeddict-item]
         "movers": {
@@ -91,6 +91,9 @@ def build_world_manifest(ctx: BakeContext) -> WorldManifest:
             "peds": "peds/{tile}.bin",
         },
     }
+    terrain = terrain_entry(ctx)
+    if terrain is not None:
+        m["terrain"] = terrain
     if supertiles:
         m["supertiles"] = supertiles  # type: ignore[typeddict-item]
     if (out / SEARCH_PATH).exists():

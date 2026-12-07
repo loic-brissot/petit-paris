@@ -63,6 +63,7 @@ on open data.
 |---|---|---|
 | Building footprints + era/roof type | Apur "emprise bâtie" (ODbL) | Drives colour + roof style (Haussmann mansard vs modern flat) |
 | Building heights | Apur `h_med` (median), else IGN BD TOPO (Licence Ouverte 2.0), else 12 m | `h_med` flattens monuments: landmarks use `h_max` and OSM `building:part` heights (M1.1) |
+| Terrain (relief) | IGN RGE ALTI 1 m DTM (Licence Ouverte 2.0), Géoplateforme WMS-R, fetched at 5 m ([details](#verified-2026-12-07)) | ✅ Smoothed and exaggerated 2× into one 20 m heightfield (M2.1, formats.md §10). Fallback if the service goes away: BD ALTI 25 m |
 | Streets, water, parks, rail | OpenStreetMap (ODbL) via pyrosm/osmnx | Also `tunnel=*`/`layer=*` to split underground vs surface track |
 | Metro/RER/Tram timetable | IDFM GTFS ([details](#verified-2026-12-06)) | ✅ Shapes are on 99.99% of trips and follow real track curves. ODbL (IDFM offer data), see licence note |
 | Underground depth | none open | Stylised constant depth per line + ramps at portals |
@@ -81,7 +82,7 @@ credited in the UI's attribution panel and in `DATA_LICENSE.md`:
 - **ODbL**: OpenStreetMap, Apur, Ville de Paris datasets (road and bike counters, Vélib'), IDFM offer
   data (timetables, accessibility, validations) and PRIM real-time data. Baked tiles derived from
   these are a derivative database and are published under ODbL.
-- **Licence Ouverte (Etalab) 2.0**: IGN BD TOPO, IDFM reference data (stops, lines).
+- **Licence Ouverte (Etalab) 2.0**: IGN BD TOPO, IGN RGE ALTI, IDFM reference data (stops, lines).
 - **CC BY-NC-ND 3.0 FR**: IDFM maps and plans. Not used: no derivatives allowed.
 - **CC BY 4.0**: Open-Meteo weather.
 
@@ -89,6 +90,21 @@ One discrepancy: on 2026-12-06 the GTFS dataset's own metadata on IDFM's portal 
 linking to a text hosted by La Fabrique des Mobilités, and transport.data.gouv.fr tags it `mobility-licence`.
 If that label is current, its terms apply to the timetable instead of ODbL. Confirm with
 contact-prim@iledefrance-mobilites.fr before the public launch (M2).
+
+### Verified 2026-12-07
+
+- **IGN RGE ALTI (terrain)**:
+  - Endpoint: `https://data.geopf.fr/wms-r/wms` (WMS 1.3.0 `GetMap`), layer
+    `ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES`, `CRS=EPSG:2154`, `FORMAT=image/x-bil;bits=32`: raw
+    little-endian float32 metres above sea level, rows north to south, `-99999` where there is no
+    data. No key needed. Licence Ouverte (Etalab) 2.0, credit "© IGN".
+  - The service resamples the 1 m RGE ALTI grid to the requested pixel size. A 1 000 × 1 000 px request
+    (5 km at 5 m) answers in about a second. The gateway allows one request per second, so the ingest
+    sleeps 1.1 s between uncached ones. The whole bake bbox (Paris + 1 km, plus 100 m of padding) is
+    4 043 × 2 362 px: 12 requests, 38 MB.
+  - Altitudes over the bbox run from 11 to 173 m (Mont-Valérien, at the western edge). Montmartre is
+    about 130 m and the Seine about 26 m.
+  - BD ALTI 25 m was not needed and stays the fallback.
 
 ### Verified 2026-12-06
 

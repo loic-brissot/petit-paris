@@ -5,6 +5,8 @@ cached for `max_age` instead."""
 from __future__ import annotations
 
 import json
+import math
+import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -151,6 +153,75 @@ def download_bdtopo(area: Area) -> list[Fetched]:
     return out
 
 
+# --- IGN RGE ALTI (terrain) ----------------------------------------------------------------------
+
+WMS_URL = "https://data.geopf.fr/wms-r/wms"
+DTM_LAYER = "ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHRES"  # RGE ALTI, 1 m DTM in metres above sea level
+DTM_STEP = 5.0  # m per pixel
+DTM_BLOCK = 1000  # pixels per request side (5 km)
+DTM_PAD = 100.0  # m around the bake bbox, so the smoothing has data past the heightfield's edge
+DTM_PAUSE = 1.1  # s between requests: the Géoplateforme allows one per second
+
+
+def dtm_bounds(area: Area) -> tuple[float, float, float, float]:
+    """The DTM's extent (Lambert-93): the bake bbox + `DTM_PAD`, snapped out to a multiple of the
+    pixel size."""
+    x0, y0, x1, y1 = area.bake_bbox_l93
+    s = DTM_STEP
+    return (
+        math.floor((x0 - DTM_PAD) / s) * s,
+        math.floor((y0 - DTM_PAD) / s) * s,
+        math.ceil((x1 + DTM_PAD) / s) * s,
+        math.ceil((y1 + DTM_PAD) / s) * s,
+    )
+
+
+def dtm_blocks(area: Area) -> list[tuple[float, float, int, int]]:
+    """The requests covering `dtm_bounds`: `(x0, y0, width_px, height_px)`, south-west first."""
+    x0, y0, x1, y1 = dtm_bounds(area)
+    nx, ny = round((x1 - x0) / DTM_STEP), round((y1 - y0) / DTM_STEP)
+    return [
+        (x0 + i * DTM_STEP, y0 + j * DTM_STEP, min(DTM_BLOCK, nx - i), min(DTM_BLOCK, ny - j))
+        for j in range(0, ny, DTM_BLOCK)
+        for i in range(0, nx, DTM_BLOCK)
+    ]
+
+
+def dtm_url(x: float, y: float, w: int, h: int) -> str:
+    q = {
+        "SERVICE": "WMS",
+        "VERSION": "1.3.0",
+        "REQUEST": "GetMap",
+        "LAYERS": DTM_LAYER,
+        "STYLES": "",
+        "FORMAT": "image/x-bil;bits=32",
+        "CRS": "EPSG:2154",
+        "BBOX": f"{x:.0f},{y:.0f},{x + w * DTM_STEP:.0f},{y + h * DTM_STEP:.0f}",
+        "WIDTH": str(w),
+        "HEIGHT": str(h),
+    }
+    return f"{WMS_URL}?{urllib.parse.urlencode(q)}"
+
+
+def dtm_block_path(area: Area, block: tuple[float, float, int, int]):
+    x, y, w, h = block
+    return paths.RAW / "rge-alti" / area.name / f"{x:.0f}_{y:.0f}_{w}x{h}.bil"
+
+
+def download_rge_alti(area: Area) -> list[Fetched]:
+    """The DTM as 32-bit little-endian floats, one BIL per block, rows north to south."""
+    out: list[Fetched] = []
+    for block in dtm_blocks(area):
+        f = fetch(dtm_url(*block), dtm_block_path(area, block), max_age=90 * DAY)
+        if not f.from_cache:
+            time.sleep(DTM_PAUSE)
+        if f.size != block[2] * block[3] * 4:
+            want = block[2] * block[3] * 4
+            raise RuntimeError(f"RGE ALTI {f.path.name}: {f.size} bytes, not {want}")
+        out.append(f)
+    return out
+
+
 # --- OpenStreetMap -------------------------------------------------------------------------------
 
 GEOFABRIK_URL = "https://download.geofabrik.de/europe/france/ile-de-france-latest.osm.pbf"
@@ -274,6 +345,7 @@ SOURCES: list[Source] = [
     Source(
         "ign-admin-express", "etalab-2.0", "IGN ADMIN EXPRESS, communes", download_admin_express
     ),
+    Source("ign-rge-alti", "etalab-2.0", "IGN RGE ALTI, terrain 1 m", download_rge_alti),
     Source("osm", "ODbL-1.0", "OpenStreetMap (Geofabrik)", download_osm),
     Source("idfm-gtfs", "ODbL-1.0", "IDFM, GTFS", download_gtfs),
     Source("idfm-acces", "etalab-2.0", "IDFM, accès", download_idfm_acces),

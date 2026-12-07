@@ -27,18 +27,19 @@ from .. import landmarks
 from ..formats import glb
 from ..formats.manifest import supertile_of
 from ..geo import CITY_ORIGIN, Tile
-from . import BakeContext
+from . import BakeContext, drape
 from . import buildings as bld
 from . import woods as wd
 from .gltf import build_glb, pack_many
-from .ground import COLOURS
-from .mesh import MeshBuilder, cap
+from .ground import COLOURS, quay_walls
+from .mesh import MeshBuilder
+from .terrain import WATER_Z, Terrain, load_terrain
 
 log = logging.getLogger(__name__)
 
 LOD2_MAX_TRIANGLES = 60_000
 LOD2_MAX_BYTES = 400_000
-WATER_DZ = -0.3  # flat water just under the paper: no quay walls at this distance
+WATER_DZ = -0.3  # flat world: water just under the paper, no quay walls at this distance
 PARK_DZ = 0.05
 
 
@@ -53,6 +54,7 @@ class Level:
     min_park: float  # m²
     landmark_simplify: float = bld.LOD1_LANDMARK_SIMPLIFY  # m, landmark outlines and parts
     landmark_min_part: float = bld.LOD1_MIN_PART_AREA  # m², smaller parts are dropped
+    ground_cell: float = drape.LOD2_CELL  # m, the lattice the ground is cut along on a terrain
 
 
 LEVELS = (
@@ -99,7 +101,8 @@ def _polys(g, simplify: float, min_area: float) -> list[Polygon]:
     return out
 
 
-def block_mesh(buildings: gpd.GeoDataFrame, lv: Level) -> MeshBuilder:
+def block_mesh(buildings: gpd.GeoDataFrame, lv: Level, terrain: Terrain | None = None
+               ) -> MeshBuilder:  # fmt: skip
     """Ordinary footprints merged into blocks over the supertile, flat roofs."""
     mb = MeshBuilder()
     if buildings.empty:
@@ -114,14 +117,16 @@ def block_mesh(buildings: gpd.GeoDataFrame, lv: Level) -> MeshBuilder:
             )
             w = bld.wall_colour(blk["period"], blk["tissu"])
             r = bld.roof_colour(blk["roof"], blk["roof_mat"])
-            bld.add_building(mb, poly, blk["height"], "flat", w, r, bld.seed(blk["id"]))
+            bld.add_block(mb, poly, blk["height"], w, r, bld.seed(blk["id"]), terrain)
     return mb
 
 
-def ground_meshes(region: shapely.Geometry, osm: dict[str, gpd.GeoDataFrame],
-                  lv: Level) -> dict[str, MeshBuilder]:  # fmt: skip
+def ground_meshes(region: shapely.Geometry, osm: dict[str, gpd.GeoDataFrame], lv: Level,
+                  terrain: Terrain | None = None) -> dict[str, MeshBuilder]:  # fmt: skip
     """`ground`: the paper of `region` (Lambert-93) minus the river, with the big parks on it;
-    `water`: the river. Both flat."""
+    `water`: the river. Flat, or draped on the terrain (cut along a `lv.ground_cell` lattice). On a
+    terrain the water lies `-WATER_Z` under the ground, as in the tiles, with quay walls; a flat
+    world keeps it `WATER_DZ` under the paper with none."""
 
     def clip(gdf: gpd.GeoDataFrame):
         if gdf.empty:
@@ -139,18 +144,21 @@ def ground_meshes(region: shapely.Geometry, osm: dict[str, gpd.GeoDataFrame],
     land = shapely.difference(region, water)
     ground, water_mb = MeshBuilder(), MeshBuilder()
     for p in _polys(land, lv.ground_simplify, 1.0):
-        t = cap(_local(p), 0.0)
+        t = drape.cap(_local(p), 0.0, terrain, lv.ground_cell)
         ground.add_flat(t, _rgba(COLOURS["paper"], len(t)))
     for p in _polys(parks, lv.ground_simplify, lv.min_park):
-        t = cap(_local(p), PARK_DZ)
+        t = drape.cap(_local(p), PARK_DZ, terrain, lv.ground_cell)
         ground.add_flat(t, _rgba(COLOURS["park"], len(t)))
     for p in _polys(wooded, lv.ground_simplify, lv.min_park):
-        t = cap(_local(p), PARK_DZ + wd.WOOD_DZ)
+        t = drape.cap(_local(p), PARK_DZ + wd.WOOD_DZ, terrain, lv.ground_cell)
         ground.add_flat(t, _rgba(wd.WOOD_COLOURS["wood"], len(t)))
-    wd.add_canopy(ground, wooded, lv.ground_simplify, lv.min_park)
+    wd.add_canopy(ground, wooded, lv.ground_simplify, lv.min_park, terrain, lv.ground_cell)
     for p in _polys(water, lv.ground_simplify, 50.0):
-        t = cap(_local(p), WATER_DZ)
+        t = drape.cap(_local(p), WATER_Z if terrain else WATER_DZ, terrain, lv.ground_cell)
         water_mb.add_flat(t, _rgba(COLOURS["water"], len(t)))
+        if terrain is not None:
+            w = quay_walls(_local(p), terrain, region, lv.ground_cell)
+            ground.add_flat(w, _rgba(COLOURS["quay"], len(w)))
     return {"ground": ground, "water": water_mb}
 
 
@@ -160,17 +168,22 @@ def supertile_groups(
     osm: dict[str, gpd.GeoDataFrame],
     parts: bld.Assigned | None,
     lv: Level,
+    terrain: Terrain | None = None,
 ) -> dict[str, MeshBuilder]:
-    """The four LOD2 groups of one supertile. `buildings`: those of its tiles."""
+    """The four LOD2 groups of one supertile. `buildings`: those of its tiles. With a `terrain`
+    blocks and landmarks stand on it and the ground follows it."""
     lm = bld.landmark_mask(buildings) if len(buildings) else np.zeros(0, bool)
     region = shapely.union_all([box(*Tile.from_id(t).bounds_l93) for t in tiles])
     groups = {
-        "buildings": block_mesh(buildings[~lm], lv),
+        "buildings": block_mesh(buildings[~lm], lv, terrain),
         "landmarks": bld.add_point_heroes(
-            bld.landmark_mesh(buildings, parts, lv.landmark_simplify, lv.landmark_min_part),
+            bld.landmark_mesh(
+                buildings, parts, lv.landmark_simplify, lv.landmark_min_part, terrain=terrain
+            ),
             landmarks.point_heroes_in(tiles),
+            terrain,
         ),
-        **ground_meshes(region, osm, lv),
+        **ground_meshes(region, osm, lv, terrain),
     }
     return groups
 
@@ -181,6 +194,7 @@ def bake_supertiles(ctx: BakeContext) -> dict[str, SupertileStats | None]:
     pp = ctx.work / "osm_parts.parquet"
     parts = bld.assign_parts(b[bld.landmark_mask(b)], gpd.read_parquet(pp)) if pp.exists() else None
     osm = {k: gpd.read_parquet(ctx.work / f"osm_{k}.parquet") for k in ("water", "green")}
+    terrain = load_terrain(ctx)
     sts = supertiles_of(ctx.area.tile_ids)
     (ctx.out / "supertiles").mkdir(parents=True, exist_ok=True)
     by_st = {sid: b[b["tile"].isin(ts)] for sid, ts in sts.items()}
@@ -189,7 +203,7 @@ def bake_supertiles(ctx: BakeContext) -> dict[str, SupertileStats | None]:
     while todo:
         raw, tris = {}, {}
         for sid, level in todo.items():
-            groups = supertile_groups(sts[sid], by_st[sid], osm, parts, LEVELS[level])
+            groups = supertile_groups(sts[sid], by_st[sid], osm, parts, LEVELS[level], terrain)
             n = sum(m.triangles for m in groups.values())
             if n == 0:
                 stats[sid] = None

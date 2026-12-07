@@ -77,9 +77,9 @@ class BakeContext:
         return p
 
 
-STAGES = ("buildings", "ground", "supertiles", "transit", "movers", "velib", "search")
+STAGES = ("terrain", "buildings", "ground", "supertiles", "transit", "movers", "velib", "search")
 LAYER_STAGES = {
-    "world": ("buildings", "ground", "supertiles", "movers", "velib", "search"),
+    "world": ("terrain", "buildings", "ground", "supertiles", "movers", "velib", "search"),
     "transit": ("transit",),
 }
 
@@ -88,6 +88,12 @@ def today_paris() -> date:
     from ..calendar import PARIS
 
     return datetime.now(PARIS).date()
+
+
+def _terrain(ctx: BakeContext, day: date | None) -> None:
+    from .terrain import bake_terrain
+
+    bake_terrain(ctx)
 
 
 def _buildings(ctx: BakeContext, day: date | None) -> None:
@@ -146,6 +152,7 @@ def _search(ctx: BakeContext, day: date | None) -> None:
 
 
 _STAGE_FNS = {
+    "terrain": _terrain,
     "buildings": _buildings,
     "ground": _ground,
     "supertiles": _supertiles,

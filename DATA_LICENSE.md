@@ -10,6 +10,7 @@ from ODbL sources are derivative databases and are published under the
 | OpenStreetMap | Streets, water, parks, rail | ODbL 1.0 | © OpenStreetMap contributors |
 | Apur | Building footprints, era, roof type | ODbL 1.0 | © Apur |
 | IGN BD TOPO | Building heights | Licence Ouverte (Etalab) 2.0 | © IGN |
+| IGN RGE ALTI | Terrain elevation (hills, river banks) | Licence Ouverte (Etalab) 2.0 | © IGN |
 | IGN ADMIN EXPRESS | Paris boundary (which tiles are baked) | Licence Ouverte (Etalab) 2.0 | © IGN |
 | IGN Géoplateforme geocoder (BAN) | Address search, asked from the browser; nothing is stored | Licence Ouverte (Etalab) 2.0 | © IGN |
 | Île-de-France Mobilités | Timetables (GTFS), validation profiles | ODbL 1.0 ¹ | © Île-de-France Mobilités |

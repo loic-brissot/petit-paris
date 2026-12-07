@@ -1,8 +1,11 @@
 """OSM ground → `tiles/{tile}/ground.glb` (M1-PLAN §4): groups `ground` (paper, streets, parks,
 plazas, quays, bridges), `water` (the Seine, below street level) and `trees` (lollipops).
 
-Layers are flat polygons stacked with small z offsets so they never z-fight; water sits
-`WATER_Z` below the street with stone quay walls around it."""
+Layers are polygons stacked with small z offsets so they never z-fight, flat at z = 0 or draped on
+the terrain (`drape.py`). Water sits `WATER_Z` below the ground with stone quay walls around it: on
+a terrain that is 4 m under the local bank, not a single level, because the river is flat in
+reality but the banks are not, and one level would flood the low ones (or leave 20 m walls where
+they are high)."""
 
 from __future__ import annotations
 
@@ -14,9 +17,11 @@ import shapely
 from shapely.geometry import Polygon, box
 
 from ..geo import CITY_ORIGIN, Tile
+from . import drape
 from . import woods as wd
 from .buildings import srgb
-from .mesh import MeshBuilder, cap, walls
+from .mesh import MeshBuilder
+from .terrain import WATER_Z, Terrain
 
 COLOURS = {
     "paper": srgb("#efe4d2"),
@@ -31,7 +36,6 @@ COLOURS = {
 }
 CROWNS = [srgb(c) for c in ("#93c283", "#86b878", "#a1cb8d", "#7fb071")]
 Z = {"paper": 0.0, "park": 0.04, "wood": 0.05, "plaza": 0.06, "street": 0.08, "bridge": 0.5}
-WATER_Z = -4.0
 BRIDGE_THICKNESS = 1.2
 STREET_WIDTH = {
     "motorway": 16, "trunk": 16, "primary": 14, "secondary": 12, "tertiary": 10,
@@ -65,9 +69,27 @@ def _rgba(rgb: np.ndarray, n: int) -> np.ndarray:
     return np.broadcast_to(np.append(c, 255).astype(np.uint8), (n, 3, 4))
 
 
-def _add_layer(mb: MeshBuilder, g: shapely.Geometry, z: float, rgb: np.ndarray) -> None:
+def _local(p):
+    return shapely.affinity.translate(p, -CITY_ORIGIN[0], -CITY_ORIGIN[1])
+
+
+def quay_walls(p: Polygon, terrain: Terrain | None, region: Polygon, max_edge: float) -> np.ndarray:
+    """Quay walls of one water polygon (world coordinates): from the water up to the ground, facing
+    the water. Walls along `region`'s outline are dropped (the river goes on in the next piece)."""
+    w = drape.walls(p, terrain, 0.0, WATER_Z, max_edge=max_edge)[:, ::-1]
+    if len(w) == 0:
+        return w
+    mid = shapely.points(w.mean(axis=1)[:, :2])
+    edge = shapely.distance(mid, _local(region).boundary) < 0.3
+    return w[~edge]
+
+
+def _add_layer(mb: MeshBuilder, g: shapely.Geometry, z: float, rgb: np.ndarray,
+               terrain: Terrain | None = None) -> None:  # fmt: skip
+    """A layer `z` above the ground (the terrain, or z = 0 on a flat world), cut along the
+    `drape.GROUND_CELL` lattice so it follows the relief."""
     for p in _polys(g):
-        t = cap(shapely.affinity.translate(p, -CITY_ORIGIN[0], -CITY_ORIGIN[1]), z)
+        t = drape.cap(_local(p), z, terrain)
         mb.add_flat(t, _rgba(rgb, len(t)))
 
 
@@ -94,18 +116,25 @@ def _icosphere() -> np.ndarray:
 ICO = _icosphere()
 
 
-def _tree(mb_trees: MeshBuilder, x: float, y: float, s: int) -> None:
+def _tree(mb_trees: MeshBuilder, x: float, y: float, s: int, terrain: Terrain | None) -> None:
     scale = 0.85 + (s % 7) * 0.05
+    mb_trees.dz = float(drape.surface_at(terrain, x, y))
     trunk = shapely.Point(x, y).buffer(0.3 * scale, quad_segs=1)  # square
-    w, _ = walls(trunk, 0.0, 2.6 * scale)
+    w = drape.walls(trunk, None, 2.6 * scale, z_bottom=0.0)
     mb_trees.add_flat(w, _rgba(COLOURS["trunk"], len(w)))
     crown = ICO * (2.2 * scale) + np.array([x, y, 4.4 * scale])
     mb_trees.add_flat(crown, _rgba(CROWNS[s % len(CROWNS)], len(crown)))
+    mb_trees.dz = 0.0
 
 
 def bake_ground(
-    tile: Tile, osm: dict[str, gpd.GeoDataFrame], buildings: gpd.GeoSeries | None
+    tile: Tile,
+    osm: dict[str, gpd.GeoDataFrame],
+    buildings: gpd.GeoSeries | None,
+    terrain: Terrain | None = None,
 ) -> dict[str, MeshBuilder]:
+    """The tile's ground, water and trees. With a `terrain` everything is draped on it (the
+    water lies `-WATER_Z` under the ground, the quay walls reach from it up to the ground)."""
     region = box(*tile.bounds_l93)
     water = _clip(osm["water"].geometry, region)
     land = shapely.difference(region, water)
@@ -133,29 +162,21 @@ def bake_ground(
     wooded = shapely.difference(_clip(wd.wooded(osm["green"]).geometry, region), water)
 
     ground, water_mb, trees = MeshBuilder(), MeshBuilder(), MeshBuilder()
-    _add_layer(ground, land, Z["paper"], COLOURS["paper"])
-    _add_layer(ground, parks, Z["park"], COLOURS["park"])
-    _add_layer(ground, wooded, Z["wood"], COLOURS["wood"])
-    _add_layer(ground, plazas, Z["plaza"], COLOURS["plaza"])
-    _add_layer(ground, streets, Z["street"], COLOURS["street"])
-    _add_layer(water_mb, water, WATER_Z, COLOURS["water"])
+    _add_layer(ground, land, Z["paper"], COLOURS["paper"], terrain)
+    _add_layer(ground, parks, Z["park"], COLOURS["park"], terrain)
+    _add_layer(ground, wooded, Z["wood"], COLOURS["wood"], terrain)
+    _add_layer(ground, plazas, Z["plaza"], COLOURS["plaza"], terrain)
+    _add_layer(ground, streets, Z["street"], COLOURS["street"], terrain)
+    _add_layer(water_mb, water, WATER_Z, COLOURS["water"], terrain)
     # Quay walls: the water polygons' walls from the river up to the street, facing the water.
     for p in _polys(water):
-        lp = shapely.affinity.translate(p, -CITY_ORIGIN[0], -CITY_ORIGIN[1])
-        w, _ = walls(lp, WATER_Z, 0.0)
-        w = w[:, ::-1]  # flip: face into the water
-        # Drop walls along the tile edge (the river continues in the next tile).
-        mid = w.mean(axis=1)[:, :2] + np.array(CITY_ORIGIN)
-        x0, y0, x1, y1 = tile.bounds_l93
-        edge = (np.abs(mid[:, 0] - x0) < 0.3) | (np.abs(mid[:, 0] - x1) < 0.3) | (
-            np.abs(mid[:, 1] - y0) < 0.3) | (np.abs(mid[:, 1] - y1) < 0.3)  # fmt: skip
-        w = w[~edge]
+        w = quay_walls(_local(p), terrain, region, drape.GROUND_CELL)
         ground.add_flat(w, _rgba(COLOURS["quay"], len(w)))
     for p in _polys(bridges):
-        lp = shapely.affinity.translate(p, -CITY_ORIGIN[0], -CITY_ORIGIN[1])
-        t = cap(lp, Z["bridge"])
+        lp = _local(p)
+        t = drape.cap(lp, Z["bridge"], terrain)
         ground.add_flat(t, _rgba(COLOURS["bridge"], len(t)))
-        w, _ = walls(lp, Z["bridge"] - BRIDGE_THICKNESS, Z["bridge"])
+        w = drape.walls(lp, terrain, Z["bridge"], Z["bridge"] - BRIDGE_THICKNESS)
         ground.add_flat(w, _rgba(COLOURS["quay"], len(w)))
 
     # Trees: deterministic subset, not inside buildings or water.
@@ -172,11 +193,13 @@ def bake_ground(
         keys = np.array([zlib.crc32(str(int(i)).encode()) for i in tr["osm_id"]])
         tr = tr.iloc[np.argsort(keys)[:MAX_TREES]]
         for oid, x, y in zip(tr["osm_id"], tr.geometry.x, tr.geometry.y, strict=True):
-            _tree(trees, x - CITY_ORIGIN[0], y - CITY_ORIGIN[1], zlib.crc32(str(int(oid)).encode()))
+            _tree(trees, x - CITY_ORIGIN[0], y - CITY_ORIGIN[1],
+                  zlib.crc32(str(int(oid)).encode()), terrain)  # fmt: skip
     wd.add_trees(
         trees,
         wd.tile_trees(
             wooded, [plazas, road_geoms, buildings], osm["trees"].geometry, tile.bounds_l93
         ),
+        terrain,
     )
     return {"ground": ground, "water": water_mb, "trees": trees}
