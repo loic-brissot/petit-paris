@@ -13,7 +13,7 @@ from typing import Any
 
 from ._formats import live
 
-USER_AGENT = "petit-paris/0.1 (+https://github.com/loic-brissot/petit-paris)"
+USER_AGENT = "petit-paris/0.1 (+https://d3euf3c9j7yuof.cloudfront.net)"
 CACHE_CONTROL = "public, max-age=30"
 URL = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(
     {

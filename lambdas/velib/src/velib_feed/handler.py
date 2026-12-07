@@ -15,7 +15,7 @@ from ._formats import live
 
 GBFS = "https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole"
 # Vélib' answers HTTP 403 to Python's default User-Agent.
-USER_AGENT = "petit-paris/0.1 (+https://github.com/loic-brissot/petit-paris)"
+USER_AGENT = "petit-paris/0.1 (+https://d3euf3c9j7yuof.cloudfront.net)"
 CACHE_CONTROL = "public, max-age=30"
 
 Fetch = Callable[[str], dict[str, Any]]

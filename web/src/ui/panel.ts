@@ -203,7 +203,7 @@ export class InfoPanel {
         h(
           "a",
           {
-            href: "https://github.com/loic-brissot/petit-paris/blob/main/DATA_LICENSE.md",
+            href: "data-license.txt",
             target: "_blank",
             rel: "noopener",
           },

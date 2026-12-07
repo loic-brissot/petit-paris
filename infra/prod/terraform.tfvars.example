@@ -1,2 +1,3 @@
 # Copy to terraform.tfvars (git-ignored).
 budget_email = "you@example.com"
+github_oidc_sub_prefix = "repo:<owner>@<owner-id>/petit-paris@<repo-id>"
